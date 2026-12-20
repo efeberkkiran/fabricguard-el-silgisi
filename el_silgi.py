@@ -110,8 +110,12 @@ def yaz(kare, satirlar):
     return kare
 
 
+YOLO_KILIDI = threading.Lock()  # aynı YOLO modeli iki iş parçacığında aynı anda çalışmasın
+
+
 def lekeleri_bul(model, kare):
-    sonuc = model.predict(kare, conf=ESIK, imgsz=960, classes=[1], verbose=False)[0]
+    with YOLO_KILIDI:
+        sonuc = model.predict(kare, conf=ESIK, imgsz=960, classes=[1], verbose=False)[0]
     return sonuc.boxes.xyxy.cpu().numpy()
 
 
@@ -265,7 +269,8 @@ class MpEl:
         self.kalkik = False
         self.calisiyor = True
         self.surec = subprocess.Popen([str(python), str(PROJE / "el_takip_mp.py"), str(kamera)],
-                                      stdout=subprocess.PIPE, stdin=subprocess.PIPE, cwd=str(PROJE))
+                                      stdout=subprocess.PIPE, stdin=subprocess.PIPE, cwd=str(PROJE),
+                                      stderr=subprocess.DEVNULL)  # MediaPipe'ın zararsız uyarıları gizlenir
         self.yeni = False
         self._kare_istegi = True
         self._kilit = threading.Lock()
@@ -851,8 +856,17 @@ class Silgi:
             self._ilerleme = (durum, sayi / self.maske_alan)
         return self._ilerleme[1]
 
-    def kontrol(self):
-        sonra = lekeleri_bul(self.model, self.goruntu())
+    def kontrol_baslat(self):
+        """YOLO kontrolünü arka planda yapar: ekran donmaz (YOLO bir fotoğrafta 0,2-0,5 sn sürebiliyor)."""
+        if getattr(self, "_kontrol_is", None) is not None and self._kontrol_is.is_alive():
+            return
+        self.sonuc_metni = ("YOLO kontrol ediyor...", (200, 200, 200))
+        goruntu = self.goruntu()  # görüntü ana iş parçacığında alınır, YOLO kopyası üstünde çalışır
+        self._kontrol_is = threading.Thread(target=self.kontrol, args=(goruntu,), daemon=True)
+        self._kontrol_is.start()
+
+    def kontrol(self, goruntu=None):
+        sonra = lekeleri_bul(self.model, self.goruntu() if goruntu is None else goruntu)
         if not self.yolo_buldu:  # leke kullanıcının gözüyle seçildiyse: YOLO fotoğrafın tamamında bakar
             self.sonuc_metni = (("YOLO fotoğrafta leke görmüyor", (90, 230, 120)) if not len(sonra) else
                                 (f"YOLO {len(sonra)} yerde leke görüyor", (255, 190, 60)))
@@ -1011,6 +1025,69 @@ def gercek_leke_mi(yol, kutular, kare_boyut):
 
 
 ORNEK_SIRA = {"i": 0}
+
+
+class ArkaYukleyici:
+    """Fotoğraf hazırlığını (YOLO + maske + temiz görüntü, ~0,5-1 sn) arka planda yapar; ekran donmaz.
+    Bir örnek açılınca sıradaki örnek de önceden hazırlanır, F'ye basınca hemen gelir."""
+
+    def __init__(self, leke_modeli):
+        self.model = leke_modeli
+        self.is_ = None
+        self.sonuc = None
+        self.siradaki = None  # önceden hazırlanan örnek: [iş, sonuç]
+
+    def mesgul(self):
+        return self.is_ is not None
+
+    def baslat(self, fn):
+        if self.mesgul():
+            return
+        kutu = {}
+
+        def calis():
+            try:
+                kutu["s"] = fn()
+            except Exception as hata:  # yükleme hatası programı kapatmasın
+                kutu["s"] = (None, f"Fotoğraf açılamadı: {hata}")
+        self.sonuc = kutu
+        self.is_ = threading.Thread(target=calis, daemon=True)
+        self.is_.start()
+
+    def ornek(self):
+        if self.siradaki is not None:
+            onceki = self.siradaki
+            self.siradaki = None
+            def bekle():
+                onceki[0].join()
+                return onceki[1].get("s", (None, "Örnek bulunamadı"))
+            self.baslat(bekle)
+        else:
+            self.baslat(self._ornek_yukle)
+
+    def _ornek_yukle(self):
+        o = ornek_fotograf(self.model)
+        return (o, None) if o is not None else (None, "Örnek bulunamadı")
+
+    def sonraki_hazirla(self):
+        if self.siradaki is not None:
+            return
+        kutu = {}
+        def calis():
+            try:
+                kutu["s"] = self._ornek_yukle()
+            except Exception:
+                kutu["s"] = (None, "Örnek bulunamadı")
+        t = threading.Thread(target=calis, daemon=True)
+        self.siradaki = [t, kutu]
+        t.start()
+
+    def bitti_mi(self):
+        """Yükleme bittiyse (silgi, mesaj) döner, sürüyorsa None."""
+        if self.is_ is None or self.is_.is_alive():
+            return None
+        self.is_ = None
+        return self.sonuc.get("s", (None, "Fotoğraf açılamadı"))
 DUGMELER = {}  # ekrandaki tıklanabilir düğmeler: ad -> (x0, y0, x1, y1)
 KAMERA_CERCEVE = 0.55  # kamera modunda yalnız ortadaki bu boyda kare (kumaş çerçevesi) gösterilir ve çekilir
 
@@ -1138,6 +1215,8 @@ def ornek_fotograf(leke_modeli) -> "Silgi | None":
         etiketli = (yol.parent.parent.parent / "labels").is_dir()
         if not silgi.yolo_buldu or (etiketli and not gercek_leke_mi(yol, silgi.kutular, kare.shape[:2])):
             continue
+        if not etiketli:  # seçilmiş örnekler önceden denendi, burada tekrar YOLO'ya sokulmaz (hızlı açılır)
+            return silgi
         silgi.silinen[:] = 255  # tamamen silinince YOLO temiz diyor mu? Demo için öyle örnekler seçilir
         if silgi.kontrol():
             silgi.silinen[:] = 0
@@ -1157,6 +1236,11 @@ def main():
 
     from ultralytics import YOLO
     print("Modeller yükleniyor...")
+    try:  # YOLO bütün çekirdekleri kaplamasın: ekran ve el takibi için yer kalsın
+        import torch
+        torch.set_num_threads(max(1, (os.cpu_count() or 2) // 2))
+    except Exception:
+        pass
     leke_modeli = YOLO(str(LEKE_MODELI))
     mp_py = mp_python()
     kamera = None
@@ -1207,6 +1291,7 @@ def main():
     son_kare = None
     fps = FpsSayaci()
     avuc_t0 = None
+    yukleyici = ArkaYukleyici(leke_modeli)
     while True:
         canli = None
         if isinstance(el, MpEl):
@@ -1226,6 +1311,14 @@ def main():
                 el.guncelle(canli)
                 son_kare = canli
 
+        biten = yukleyici.bitti_mi()
+        if biten is not None:
+            yeni, hata = biten
+            if hata:
+                mesaj = hata
+            elif yeni is not None:
+                mesaj, silgi, kamera_modu = None, yeni, False
+                yukleyici.sonraki_hazirla()  # sıradaki örnek şimdiden hazırlansın
         aktif = False
         if silgi is not None and not silgi.hazir:
             mesaj, silgi = "YOLO bu fotoğrafta leke bulamadı, başka bir fotoğraf dene", None
@@ -1259,9 +1352,15 @@ def main():
                 avuc_t0, el.avuc_oran = None, 0.0
             silgi.otomatik_adim()
             if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None and getattr(silgi, "otomatik_t0", None) is None:
-                silgi.kontrol()
+                silgi.kontrol_baslat()
 
         fps.isaretle(fps.ekran)
+        if yukleyici.mesgul():  # fotoğraf arka planda hazırlanıyor: ekran akmaya devam eder
+            ekran = ekran.copy()
+            nokta = "." * (1 + int(time.time() * 3) % 3)
+            cv2.rectangle(ekran, (0, ekran.shape[0] // 2 - 40), (ekran.shape[1], ekran.shape[0] // 2 + 40), (30, 30, 30), -1)
+            ekran = yaz(ekran, [(f"Fotoğraf hazırlanıyor{nokta}", (ekran.shape[1] // 2 - 170, ekran.shape[0] // 2 - 16),
+                                 (255, 255, 255), YAZI)])
         cv2.imshow(PENCERE, fps.ciz(ekran))
         if on_plana < 3:
             try:
@@ -1283,20 +1382,17 @@ def main():
                 kamera_modu = son_kare is not None
                 mesaj = None if kamera_modu else "Kamera açılamadı"
             elif son_kare is not None:
-                mesaj, silgi = None, Silgi(leke_modeli, merkez_kirp(son_kare).copy())
+                kare_ = merkez_kirp(son_kare).copy()
+                yukleyici.baslat(lambda: (Silgi(leke_modeli, kare_), None))
+                kamera_modu, mesaj = False, None
         elif tik == "menu":
             silgi, kamera_modu, mesaj = None, False, None
         elif tus == ord("o") or tik == "ac":
             yol = dosya_sec()
             if yol is not None:
-                yeni, hata = fotograf_ac(leke_modeli, yol)
-                if hata:
-                    mesaj = hata
-                else:
-                    mesaj, silgi = None, yeni
+                yukleyici.baslat(lambda: fotograf_ac(leke_modeli, yol))
         elif tus == ord("f") or tik == "ornek":
-            ornek = ornek_fotograf(leke_modeli)
-            mesaj, silgi = (None, ornek) if ornek is not None else ("Örnek bulunamadı", None)
+            yukleyici.ornek()
         elif silgi is not None and silgi.hazir:
             if tus == ord("r"):
                 silgi.silinen[:] = 0
@@ -1304,7 +1400,7 @@ def main():
             elif tus == ord("a"):
                 silgi.otomatik_baslat()
             elif tus == ord("c"):
-                silgi.kontrol()
+                silgi.kontrol_baslat()
             elif tus == ord("e"):
                 silgi_acik = not silgi_acik
             elif tus in (ord("+"), ord("=")):

@@ -10,6 +10,11 @@ Hareketler:
 json: {"mod": ..., "x": 0-1, "y": 0-1, "w": genişlik, "h": yükseklik, "el": [[x, y] * 21] ya da null}
 """
 
+import os
+
+# MediaPipe/TensorFlow'un zararsız uyarıları (INFO/WARNING W0000 ...) konsolu doldurmasın
+os.environ.setdefault("GLOG_minloglevel", "2")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 import json
 import struct
 import sys
