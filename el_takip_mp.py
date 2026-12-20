@@ -2,7 +2,6 @@
 
 Hareketler:
   sadece işaret parmağı açık          -> "imlec"  (imleç işaret parmağının ucunda)
-  işaret + başparmak açık (L şekli)    -> "ekle"   (işaret parmağının ucundaki leke eklenir)
   işaret + orta parmak açık           -> "silgi"  (silgi iki parmak ucunun ortasında)
   dört parmak açık (açık avuç)        -> "avuc"   (basılı tutulunca leke otomatik silinir)
   diğer (yumruk, açık el, el yok)     -> "yok"
@@ -73,11 +72,6 @@ def main():
                 kapali = not acik(lm, "yuzuk") and not acik(lm, "serce")
                 if isaret and orta and kapali:
                     bilgi.update(mod="silgi", x=(lm[8].x + lm[12].x) / 2, y=(lm[8].y + lm[12].y) / 2)
-                elif isaret and not orta and kapali:
-                    # Başparmak da açıksa (L şekli) "leke ekle", değilse imleç
-                    boy = ((lm[0].x - lm[9].x) ** 2 + (lm[0].y - lm[9].y) ** 2) ** 0.5 + 1e-6
-                    bas = ((lm[4].x - lm[5].x) ** 2 + (lm[4].y - lm[5].y) ** 2) ** 0.5
-                    bilgi.update(mod="ekle" if bas > 0.75 * boy else "imlec", x=lm[8].x, y=lm[8].y)
                 elif isaret and not orta:
                     bilgi.update(mod="imlec", x=lm[8].x, y=lm[8].y)
                 elif isaret and orta and acik(lm, "yuzuk") and acik(lm, "serce"):

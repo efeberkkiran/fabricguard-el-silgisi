@@ -19,7 +19,6 @@
 
 - ☝️ Sadece işaret parmağı açık → **imleç** (gezdirirsin, silmez)
 - 🖐️ Açık avuç (dört parmak) 1 saniye tutulursa → lekenin **tamamı otomatik silinir** (merkezden dışa yayılan dalga); klavyede **A**
-- 👆 **Başparmak + işaret parmağı açık (L şekli)** → işaret parmağının ucundaki, YOLO'nun bulamadığı leke eklenir (klavyede **L**, farede **sağ tık**; yanlış eklenen son leke **Z** ile geri alınır). Nokta yetmezse farenin **sağ tuşuyla lekenin çevresine çerçeve çiz**: çerçeve YOLO kutusu gibi kullanılır, soluk/gri lekeler de eklenir. Lekenin sınırını piksel tabanlı işleme çıkarır: renkli lekelerde renk sapması (LAB a,b; çizgili/kareli desenler renksiz olduğu için karışmaz), renksiz lekelerde parlaklık dahil sıkı maske. Kumaştan ayrışmayan yer (desen, çizgi) eklenmez.
 - ✌️ İşaret + orta parmak açık → **silgi**; iki parmağı ne kadar açarsan silgi o kadar büyür (0,5x – 2,2x)
 
 Silinmemiş lekeler yanıp sönen sarı sınır ve üstlerinde sarı uyarı işaretiyle gösterilir. İmleç titremesi One Euro filtresiyle süzülür (el yavaşken sabit, hızlıyken gecikmesiz). Kamera 960×540 ve MJPG biçiminde açılır; sağ üstteki FPS sayacı ekran ve kamera kare hızını gösterir.
@@ -40,9 +39,6 @@ Açılışta bir menü gelir: **Fotoğraf aç**, **Örnek leke**, **Kameradan ç
 | O ya da **Fotoğraf aç** düğmesi | Bilgisayardan fotoğraf seç |
 | F | `ornekler/` klasöründen örnek lekeli fotoğraf |
 | A | Lekenin tamamını otomatik sil (açık avuç hareketiyle aynı) |
-| L ya da sağ tık | İmlecin olduğu yerdeki lekeyi ekle (YOLO'nun kaçırdığı lekeler için) |
-| Sağ tuşla sürükle | Lekenin çevresine çerçeve çizerek ekle |
-| Z | Son eklenen lekeyi geri al |
 | C | YOLO ile kontrol et (leke %97 silinince kendiliğinden yapılır) |
 | R | Silmeyi sıfırla |
 | + / - | Silgi boyutu |

@@ -633,7 +633,7 @@ class Silgi:
         self.orijinal = kare
         self.kutular = lekeleri_bul(leke_modeli, kare)
         self.yolo_buldu = len(self.kutular) > 0
-        self.hazir = True  # YOLO bulamasa da açılır: lekeyi işaret parmağıyla gösterip ekleyebilirsin
+        self.hazir = self.yolo_buldu
         self.silinen = np.zeros(kare.shape[:2], np.uint8)
         self.onceki = None
         self.son_silme = 0.0
@@ -646,7 +646,6 @@ class Silgi:
             self.ek_kutular = []
             self.renk_maske = np.zeros((h, w), np.uint8)
             self._hazirla()
-            self.sonuc_metni = ("YOLO leke bulmadı: lekeyi işaret parmağınla 1 sn göster", (255, 220, 80))
             return
         genis = []
         for x0, y0, x1, y1 in self.kutular:
@@ -967,7 +966,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     if not silgi_acik:
         durum = "Silgi KAPALI (E)"
     elif isinstance(el, MpEl):
-        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (başparmağı da aç: leke ekle)", "ekle": "LEKE EKLE (başparmak + işaret)",
+        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (işaret parmağı)",
                  "avuc": "Avucunu açık tut: otomatik silme"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
@@ -976,7 +975,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         dugme_ciz(gor, "menu", "Menü (M)", 20, 100, 120),
         dugme_ciz(gor, "ac", "Aç (O)", 150, 100, 100),
         (f"{len(silgi.kutular) + len(getattr(silgi, 'ek_kutular', []))} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 12), (255, 255, 255), YAZI),
-        ("M menü · O aç · F örnek · A otomatik · L / sağ tuş çerçeve: leke ekle · Z geri al · R sıfırla · C kontrol", (20, 44),
+        ("M menü · O aç · F örnek · A otomatik sil · R sıfırla · C kontrol · S kaydet · Q çıkış", (20, 44),
          (220, 220, 220), YAZI_KUCUK),
         (f"%{100 * oran:.0f}", (cx0 + 158, 103), (255, 255, 255), YAZI),
     ]
@@ -1087,10 +1086,9 @@ def ekran_menu(el, mesaj=None):
                  ("1 parmak: sadece işaret parmağı açık  →  imleç", (40, 388), (220, 220, 220), YAZI),
                  ("2 parmak: işaret + orta parmak açık  →  silgi", (40, 424), (90, 230, 120), YAZI),
                  ("Açık avuç (4 parmak) 1 sn tut  →  lekenin tamamı otomatik silinir", (40, 460), (0, 230, 255), YAZI),
-                 ("Başparmak + işaret parmağı (L)  →  parmağın ucundaki lekeyi ekle (Z: geri al)", (40, 496), (255, 220, 80), YAZI),
                  ("Tuşlar çalışmazsa önce bu pencereye bir kez tıkla · Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
     if mesaj:
-        satirlar.append((mesaj, (40, 536), (255, 190, 60), YAZI))
+        satirlar.append((mesaj, (40, 500), (255, 190, 60), YAZI))
     pen = W // 4
     kucuk = el_cizimi(el, pen, int(pen * 9 / 16))
     kh, kw = kucuk.shape[:2]
@@ -1202,17 +1200,6 @@ def main():
                 return
         fare["basili"] = bool(bayrak & cv2.EVENT_FLAG_LBUTTON)
         fare["nokta"] = (x, y)
-        if olay == cv2.EVENT_RBUTTONDOWN:  # sağ tuş: basılı tutup sürükleyerek lekenin çevresine çerçeve çiz
-            fare["cerceve"] = [(x, y), (x, y)]
-        elif olay == cv2.EVENT_MOUSEMOVE and fare.get("cerceve") and (bayrak & cv2.EVENT_FLAG_RBUTTON):
-            fare["cerceve"][1] = (x, y)
-        elif olay == cv2.EVENT_RBUTTONUP and fare.get("cerceve"):
-            (x0, y0), _ = fare["cerceve"]
-            fare["cerceve"] = None
-            if abs(x - x0) < 8 and abs(y - y0) < 8:
-                fare["sag"] = (x, y)  # sürüklemeden tık: o noktadaki lekeyi bul
-            else:
-                fare["sag_kutu"] = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
 
     cv2.namedWindow(PENCERE, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(PENCERE, fare_olayi)
@@ -1262,30 +1249,6 @@ def main():
                 silgi.yaricap = max(6, int(silgi.yaricap_taban * el.firca))
             silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
-            if fare.get("cerceve"):  # çizilmekte olan çerçeve
-                (ax, ay), (bx, by) = fare["cerceve"]
-                cv2.rectangle(ekran, (ax, ay), (bx, by), (255, 220, 80), 2, cv2.LINE_AA)
-            # Başparmak + işaret parmağı (L şekli): işaret parmağının ucundaki (YOLO'nun kaçırdığı) leke eklenir.
-            # Titremeyle yanlış tetiklenmesin diye hareket 0,3 sn sürmeli; tekrar eklemek için el bir kez başka harekete geçmeli.
-            if isinstance(el, MpEl) and el.mod == "ekle" and el.uc is not None:
-                if bekleme["yer"] is None:
-                    bekleme.update(yer=el.uc.copy(), t0=time.time(), kullanildi=False)
-                el.isaret_oran = 0.0 if bekleme["kullanildi"] else min(1.0, (time.time() - bekleme["t0"]) / 0.3)
-                if el.isaret_oran >= 1.0 and not bekleme["kullanildi"]:
-                    bekleme["kullanildi"] = True
-                    silgi.leke_ekle((el.uc[0] * w, el.uc[1] * h))
-            else:
-                bekleme["yer"], el.isaret_oran = None, 0.0
-            if fare["sag"] is not None:
-                fx, fy = fare["sag"]
-                fare["sag"] = None
-                if fy >= oy:
-                    silgi.leke_ekle(((fx - ox) / gor_w * w, (fy - oy) / gor_h * h))
-            if fare["sag_kutu"] is not None:
-                x0, y0, x1, y1 = fare["sag_kutu"]
-                fare["sag_kutu"] = None
-                silgi.kutu_ekle(((x0 - ox) / gor_w * w, (y0 - oy) / gor_h * h,
-                                 (x1 - ox) / gor_w * w, (y1 - oy) / gor_h * h))
             # Açık avuç 1 sn tutulursa lekenin tamamı otomatik silinir
             if isinstance(el, MpEl) and el.mod == "avuc" and silgi_acik:
                 avuc_t0 = avuc_t0 or time.time()
@@ -1340,11 +1303,6 @@ def main():
                 silgi.sonuc_metni = None
             elif tus == ord("a"):
                 silgi.otomatik_baslat()
-            elif tus == ord("z"):
-                silgi.eklemeyi_geri_al()
-            elif tus == ord("l") and el.uc is not None:
-                h, w = silgi.orijinal.shape[:2]
-                silgi.leke_ekle((el.uc[0] * w, el.uc[1] * h))
             elif tus == ord("c"):
                 silgi.kontrol()
             elif tus == ord("e"):
