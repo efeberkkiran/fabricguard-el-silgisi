@@ -50,7 +50,7 @@ Bir fotoğrafı doğrudan açmak için dosyayı `EL_SILGI.bat` üstüne sürükl
 
 ## Başarı ve sınırlar
 
-Silme yöntemi FabricGuard doğrulama verisinde ölçüldü: YOLO'nun leke bulduğu 100 fotoğrafta, lekeli bölge tamamen silindikten sonra YOLO **77** fotoğrafta aynı yerde leke görmedi (yalnız doku kopyalama 39, yalnız Telea 59). Maskeyi GrabCut ile çıkarmak denendi; 72/100 ile Otsu'dan iyi olmadığı için kullanılmadı.
+Silme yöntemi FabricGuard doğrulama verisinde ölçüldü: YOLO'nun leke bulduğu 100 fotoğrafta, lekeli bölge tamamen silindikten sonra YOLO **76** fotoğrafta aynı yerde leke görmedi. Sıkı piksel maskesiyle silinen alan, önceki geniş maskeye göre %21 daha küçük (fotoğrafın ortalama %8,2'si; önceki maskede %10,4 ve 75/100). İlk sürümde yalnız doku kopyalama 39, yalnız Telea 59, ikisi birlikte 77 sonuç vermişti. Maskeyi GrabCut ile çıkarmak denendi; 72/100 ile Otsu'dan iyi olmadığı için kullanılmadı.
 
 - YOLO'nun "leke yok" demesi silinmiş yerin göze doğal göründüğünü kanıtlamaz; soluk iz kalabilir.
 - Desenli kumaşta (çizgi, kare) Telea dolgusu deseni bozar.
