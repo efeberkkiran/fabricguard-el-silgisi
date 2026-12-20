@@ -12,6 +12,7 @@ json: {"mod": ..., "x": 0-1, "y": 0-1, "w": genişlik, "h": yükseklik, "el": [[
 import json
 import struct
 import sys
+import threading
 
 import cv2
 import mediapipe as mp
@@ -29,7 +30,17 @@ def acik(lm, parmak):
     return d_uc > d_eklem * 1.15
 
 
+KARE_ISTEGI = {"var": True}
+
+
+def istekleri_oku():
+    """Ana program stdin'den "1" (kamera görüntüsü gönder) ya da "0" (yalnız el noktaları) yazar."""
+    for satir in sys.stdin:
+        KARE_ISTEGI["var"] = satir.strip() != "0"
+
+
 def main():
+    threading.Thread(target=istekleri_oku, daemon=True).start()
     kamera = cv2.VideoCapture(KAMERA, cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else cv2.VideoCapture(KAMERA)
     # MJPG: çoğu web kamerası 720p'de ancak bu biçimde 30 kare/sn verir (varsayılan biçimde ~10 kare/sn)
     kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -65,8 +76,11 @@ def main():
                 else:
                     bilgi.update(x=lm[8].x, y=lm[8].y)
                 bilgi["el"] = [[round(n.x, 4), round(n.y, 4)] for n in lm]
-            kucuk = kare if w <= 960 else cv2.resize(kare, (960, int(960 * h / w)), interpolation=cv2.INTER_AREA)
-            jpeg = cv2.imencode(".jpg", kucuk, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+            if KARE_ISTEGI["var"]:
+                kucuk = kare if w <= 960 else cv2.resize(kare, (960, int(960 * h / w)), interpolation=cv2.INTER_AREA)
+                jpeg = cv2.imencode(".jpg", kucuk, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+            else:
+                jpeg = b""  # kamera görüntüsü gerekmiyor: yalnız el bilgisi
             veri = json.dumps(bilgi).encode()
             try:
                 out.write(struct.pack("<I", len(veri)) + veri + struct.pack("<I", len(jpeg)) + jpeg)
