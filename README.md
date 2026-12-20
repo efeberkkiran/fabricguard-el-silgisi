@@ -9,8 +9,8 @@
 | Adım | Ne yapar | Yöntem |
 |---|---|---|
 | 1. Bul | Fotoğraftaki lekeyi kutuyla bulur | **YOLO26n** (FabricGuard leke modeli) |
-| 2. Maskele | Kutunun içinde lekenin gerçek şeklini çıkarır | LAB renk farkı, Otsu eşikleme, morfolojik açma/kapama |
-| 3. Hazırla | Lekenin silinmiş halini önceden üretir | Aynı kumaştan doku kopyalama, olmazsa OpenCV Telea onarımı |
+| 2. Maskele | Lekeyi sıkıca saran piksel maskesi çıkarır; kumaş gereksiz silinmez | LAB renk farkı, Otsu eşiği + histerezis (soluk kenar yalnız lekeye bağlıysa), morfoloji, leke boyuyla orantılı küçük kenar payı |
+| 3. Hazırla | Lekenin silinmiş halini önceden üretir | Her leke parçası için doku kopyalama ve Telea denenir, çevresiyle (renk, kenar, doku) en uyumlu olan seçilir; Telea yamasına kumaş dokusu geri eklenir |
 | 4. Parmak izle | Kamerada elini ve parmaklarını izler | **MediaPipe Hands** (21 eklem noktası) |
 | 5. Sil | Silginin geçtiği yerde maskenin içi lekesiz görüntüyle değişir | Piksel düzeyinde birleştirme |
 | 6. Kontrol | Son görüntüde leke kalıp kalmadığına bakar | **YOLO26n** |
@@ -18,9 +18,10 @@
 **Hareketler**
 
 - ☝️ Sadece işaret parmağı açık → **imleç** (gezdirirsin, silmez)
+- 🖐️ Açık avuç (dört parmak) 1 saniye tutulursa → lekenin **tamamı otomatik silinir** (merkezden dışa yayılan dalga); klavyede **A**
 - ✌️ İşaret + orta parmak açık → **silgi**; iki parmağı ne kadar açarsan silgi o kadar büyür (0,5x – 2,2x)
 
-İmleç titremesi One Euro filtresiyle süzülür (el yavaşken sabit, hızlıyken gecikmesiz). Kamera 960×540 ve MJPG biçiminde açılır; sağ üstteki FPS sayacı ekran ve kamera kare hızını gösterir.
+Silinmemiş lekeler yanıp sönen sarı sınır ve üstlerinde sarı uyarı işaretiyle gösterilir. İmleç titremesi One Euro filtresiyle süzülür (el yavaşken sabit, hızlıyken gecikmesiz). Kamera 960×540 ve MJPG biçiminde açılır; sağ üstteki FPS sayacı ekran ve kamera kare hızını gösterir.
 
 El modeli kurulamazsa yedek yöntem devreye girer: poz YOLO'su (`yolo26n-pose`) bilek ve dirseği bulur, bileğin çevresindeki ten rengi (YCrCb) bölgeden parmak ucu çıkarılır; el kalkıkken silgi çalışır. Kamera yoksa fareyle silinebilir.
 
@@ -37,6 +38,7 @@ Açılışta bir menü gelir: **Fotoğraf aç**, **Örnek leke**, **Kameradan ç
 | M / ESC | Menüye dön |
 | O ya da **Fotoğraf aç** düğmesi | Bilgisayardan fotoğraf seç |
 | F | `ornekler/` klasöründen örnek lekeli fotoğraf |
+| A | Lekenin tamamını otomatik sil (açık avuç hareketiyle aynı) |
 | C | YOLO ile kontrol et (leke %97 silinince kendiliğinden yapılır) |
 | R | Silmeyi sıfırla |
 | + / - | Silgi boyutu |

@@ -39,9 +39,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 try:
-    from leke_kaldir import hala_var, kaldir, leke_maskesi
+    from leke_kaldir import doku, hala_var, telea
 except ImportError:  # FabricGuard deposunda dosyanın adı leke_kaldirma.py
-    from leke_kaldirma import hala_var, kaldir, leke_maskesi
+    from leke_kaldirma import doku, hala_var, telea
 
 PROJE = Path(__file__).resolve().parent
 LEKE_MODELI = PROJE / "models" / "defect_detector_yolo26n.pt"
@@ -52,7 +52,7 @@ ESIK = 0.15
 PENCERE = "FabricGuard - El Silgisi"
 EKRAN_GEN = 1100
 EKRAN_YUK = 720
-GENISLET = 1.4  # leke kutusu silme için büyütülür: lekenin kutu dışına taşan soluk halesi de silinsin
+GENISLET = 1.3  # leke kutusu biraz büyütülür: lekenin kutu dışına taşan soluk halesi de bulunsun
 
 # COCO poz noktaları
 BURUN_GOZ_KULAK = range(0, 5)
@@ -342,6 +342,65 @@ def mp_python():
 
 # ------------------------------------------------------------------ silgi
 
+def siki_maske(kare, kutu):
+    """Piksel tabanlı, lekeyi sıkıca saran maske (kumaşı gereksiz silmemek için).
+
+    1. Kutunun çevresindeki kumaşın rengi (LAB medyanı) bulunur; her pikselin bu renkten uzaklığı hesaplanır.
+    2. Otsu eşiği ile kesin leke pikselleri, eşiğin %45'i ile soluk leke pikselleri seçilir.
+    3. Histerezis: soluk pikseller yalnız kesin lekeye bağlıysa tutulur (kumaştaki tek tük gölgeler alınmaz).
+    4. Morfolojik açma/kapama ile gürültü temizlenir; kenara leke boyunun ~%3,5'i kadar pay bırakılır."""
+    h, w = kare.shape[:2]
+    x0, y0, x1, y1 = [int(round(v)) for v in kutu]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    tam = np.zeros((h, w), np.uint8)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return tam
+    pay = max(8, int(0.25 * max(x1 - x0, y1 - y0)))
+    ax, ay, bx, by = max(0, x0 - pay), max(0, y0 - pay), min(w, x1 + pay), min(h, y1 + pay)
+    lab = cv2.cvtColor(cv2.GaussianBlur(kare[ay:by, ax:bx], (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    ic = np.zeros(lab.shape[:2], bool)
+    ic[y0 - ay:y1 - ay, x0 - ax:x1 - ax] = True
+    cevre = ~ic
+    kumas = np.median(lab[cevre], axis=0) if cevre.sum() > 30 else np.median(lab.reshape(-1, 3), axis=0)
+    fark = np.linalg.norm(lab - kumas, axis=2)
+    olcek = max(float(np.percentile(fark[ic], 99)), 1.0)
+    fark8 = np.clip(fark * 255 / olcek, 0, 255).astype(np.uint8)
+    esik, _ = cv2.threshold(fark8[ic], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # Kumaşın kendi renk dalgalanmasının altında kalan farklar leke sayılmaz
+    taban = np.percentile(fark[cevre], 90) * 255 / olcek if cevre.any() else 0
+    kesin = (fark8 > max(esik, taban)) & ic
+    soluk = (fark8 > max(0.45 * esik, taban)) & ic
+    e = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    kesin = cv2.morphologyEx(kesin.astype(np.uint8), cv2.MORPH_OPEN, e)
+    n, etiket = cv2.connectedComponents(soluk.astype(np.uint8))
+    tut = np.unique(etiket[kesin > 0])
+    maske = np.isin(etiket, tut[tut > 0]).astype(np.uint8) * 255
+    maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    # Lekenin yumuşak geçişli kenarı (koyu hale) da kalsın diye leke boyuyla orantılı küçük bir pay
+    d = max(3, int(0.035 * max(x1 - x0, y1 - y0)))
+    maske = cv2.dilate(maske, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+    tam[ay:by, ax:bx] = maske
+    return tam
+
+
+def uyumsuzluk(resim, maske):
+    """Doldurulan bölge çevresine ne kadar yabancı? Renk farkı + çevrede olmayan güçlü kenarlar + doku farkı."""
+    m = maske > 0
+    halka = (cv2.dilate(maske, np.ones((15, 15), np.uint8)) > 0) & ~m
+    if not halka.any():
+        return 0.0
+    lab = cv2.cvtColor(resim, cv2.COLOR_BGR2LAB).astype(np.float32)
+    renk = float(np.linalg.norm(np.median(lab[m], 0) - np.median(lab[halka], 0)))
+    gri = cv2.cvtColor(resim, cv2.COLOR_BGR2GRAY)
+    egim = cv2.magnitude(cv2.Sobel(gri, cv2.CV_32F, 1, 0), cv2.Sobel(gri, cv2.CV_32F, 0, 1))
+    esik = np.percentile(egim[halka], 95) + 1.0
+    kenar = float((egim[m] > 1.5 * esik).mean())
+    # Dokusuzluk: düz (bulanık) dolgu, dokulu kumaşta göze batar
+    ref = float(np.median(egim[halka])) + 1.0
+    doku_farki = abs(float(np.median(egim[m])) - ref) / ref
+    return renk + 250.0 * kenar + 12.0 * doku_farki
+
+
 def doku_ekle(orijinal, temiz, maske):
     """Telea'nın düz/bulanık bıraktığı yamaya kumaşın ince dokusunu geri ekler.
 
@@ -426,9 +485,24 @@ class Silgi:
         genis = np.array(genis)
         self.maske = np.zeros(kare.shape[:2], np.uint8)
         for k in genis:
-            self.maske |= leke_maskesi(kare, k)
-        temiz, _, _ = kaldir(kare, genis, "otomatik", np.random.default_rng(0))
-        temiz = temiz if temiz is not None else cv2.inpaint(kare, self.maske, 5, cv2.INPAINT_TELEA)
+            self.maske |= siki_maske(kare, k)
+        if not self.maske.any():  # piksel farkı bulunamadıysa YOLO kutusunun ortası alınır
+            for x0, y0, x1, y1 in self.kutular:
+                cv2.ellipse(self.maske, (int((x0 + x1) / 2), int((y0 + y1) / 2)),
+                            (max(3, int((x1 - x0) / 3)), max(3, int((y1 - y0) / 3))), 0, 0, 360, 255, -1)
+        # Lekesiz hal: her leke parçası aynı kumaşın temiz yerinden doku kopyalanarak, olmazsa Telea ile doldurulur
+        engel = cv2.dilate(self.maske, np.ones((15, 15), np.uint8))
+        temiz = kare
+        rng = np.random.default_rng(0)
+        _, etiket = cv2.connectedComponents((self.maske > 0).astype(np.uint8))
+        for i in range(1, etiket.max() + 1):
+            parca = (etiket == i).astype(np.uint8) * 255
+            adaylar = [telea(temiz, parca)]
+            yeni = doku(temiz, parca, engel, rng)
+            if yeni is not None:
+                adaylar.append(yeni)
+            # Çevresiyle en uyumlu dolgu seçilir (doku kopyası bazen dikiş/gölge gibi yabancı bir parça getirir)
+            temiz = min(adaylar, key=lambda a: uyumsuzluk(a, parca))
         self.temiz = doku_ekle(kare, temiz, self.maske)
         self.maske_alan = max(1, int((self.maske > 0).sum()))
         ys, xs = np.nonzero(self.maske)
@@ -436,6 +510,35 @@ class Silgi:
         self.calisma_kutusu = (max(0, xs.min() - pay), max(0, ys.min() - pay), min(w, xs.max() + pay), min(h, ys.max() + pay))
         kenar = cv2.morphologyEx(self.maske, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         self.kenar = kenar > 0
+
+    def otomatik_baslat(self, sure=1.2):
+        """Bütün lekeyi, merkezinden dışa doğru yayılan bir dalgayla kendiliğinden siler."""
+        if getattr(self, "_uzaklik", None) is None:
+            tohum = np.full(self.maske.shape, 255, np.uint8)
+            n, etiket, _, merkez = cv2.connectedComponentsWithStats((self.maske > 0).astype(np.uint8))
+            for cx, cy in merkez[1:]:
+                tohum[int(cy), int(cx)] = 0
+            self._uzaklik = cv2.distanceTransform(tohum, cv2.DIST_L2, 3)
+            # Silgi kenarı yumuşak olduğu için otomatik silme maskenin biraz dışına taşar; yoksa kenarda iz kalır
+            pay = 2 * max(3, self.yaricap // 2) + 3
+            self._oto_maske = cv2.dilate(self.maske, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pay, pay))) > 0
+            self._en_uzak = float(self._uzaklik[self._oto_maske].max()) + 2 if self.maske.any() else 1.0
+        self.otomatik_t0, self.otomatik_sure = time.time(), sure
+        self.sonuc_metni = None
+
+    def otomatik_adim(self):
+        """Otomatik silme sürüyorsa bir kare ilerletir; bitince False döner."""
+        t0 = getattr(self, "otomatik_t0", None)
+        if t0 is None:
+            return False
+        oran = min(1.0, (time.time() - t0) / self.otomatik_sure)
+        yaricap = oran * self._en_uzak
+        dalga = ((self._uzaklik <= yaricap) & self._oto_maske).astype(np.uint8) * 255
+        cv2.bitwise_or(self.silinen, dalga, dst=self.silinen)
+        if oran >= 1.0:
+            self.silinen[self._oto_maske] = 255
+            self.otomatik_t0 = None
+        return True
 
     def sil(self, nokta):
         """nokta: fotoğraf koordinatında (x, y) ya da None (silgi kalktı)."""
@@ -548,15 +651,26 @@ _FOTO_ONBELLEK = {"anahtar": None, "foto": None, "s": 1.0}
 
 def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     # Ölçeklenmiş fotoğraf, silinen alan değişmedikçe yeniden hesaplanmaz (her karede küçültmek en pahalı işti)
-    anahtar = (id(silgi), silgi._durum() if silgi.hazir else 0)
+    yanik = int(time.time() * 2.5) % 2 == 0  # leke işareti saniyede ~1,25 kez yanıp söner
+    anahtar = (id(silgi), silgi._durum() if silgi.hazir else 0, yanik)
     if _FOTO_ONBELLEK["anahtar"] != anahtar:
         resim = silgi.goruntu()
-        if silgi.hazir:  # silinmemiş leke sınırı (yalnız leke çevresindeki kutuda)
+        if silgi.hazir and yanik:  # silinmemiş lekenin sarı sınırı (yanıp söner)
             x0, y0, x1, y1 = silgi.calisma_kutusu
+            kalin = max(2, int(0.004 * max(resim.shape[:2])))
+            kenar = cv2.dilate(silgi.kenar[y0:y1, x0:x1].astype(np.uint8), np.ones((kalin, kalin), np.uint8)) > 0
             kutu = resim[y0:y1, x0:x1]
-            kutu[silgi.kenar[y0:y1, x0:x1] & (silgi.silinen[y0:y1, x0:x1] == 0)] = (60, 220, 255)
-        for k in silgi.kutular:
-            cv2.rectangle(resim, (int(k[0]), int(k[1])), (int(k[2]), int(k[3])), (0, 170, 255), 2)
+            kutu[kenar & (silgi.silinen[y0:y1, x0:x1] == 0)] = (0, 230, 255)
+        if silgi.hazir:
+            for k in silgi.kutular:  # her lekenin üstünde sarı uyarı işareti
+                cx, cy = int((k[0] + k[2]) / 2), int(k[1])
+                if silgi.silinen[min(int((k[1] + k[3]) / 2), resim.shape[0] - 1), min(cx, resim.shape[1] - 1)] == 0:
+                    r = max(10, int(0.018 * max(resim.shape[:2])))
+                    renk = (0, 230, 255) if yanik else (0, 150, 190)
+                    nokta = np.array([[cx, cy - 3 * r], [cx - r, cy - r], [cx + r, cy - r]], np.int32)
+                    cv2.fillPoly(resim, [nokta], renk, cv2.LINE_AA)
+                    cv2.line(resim, (cx, cy - int(2.5 * r)), (cx, cy - int(1.6 * r)), (0, 0, 0), max(2, r // 5))
+                    cv2.circle(resim, (cx, cy - int(1.3 * r)), max(1, r // 6), (0, 0, 0), -1)
         foto, olcek = olcekle(resim, EKRAN_YUK - UST)
         _FOTO_ONBELLEK.update(anahtar=anahtar, foto=foto, s=olcek)
     foto, s = _FOTO_ONBELLEK["foto"].copy(), _FOTO_ONBELLEK["s"]
@@ -566,6 +680,10 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         renk = (80, 230, 80) if aktif else (180, 180, 180)
         cv2.circle(foto, c, max(6, int(silgi.yaricap * s)), renk, 3, cv2.LINE_AA)
         cv2.circle(foto, c, 4, renk, -1, cv2.LINE_AA)
+    tut = getattr(el, "avuc_oran", 0.0)
+    if tut > 0 and el.uc is not None:  # açık avuç basılı tutuluyor: dolan halka
+        c = (int(el.uc[0] * W), int(el.uc[1] * H))
+        cv2.ellipse(foto, c, (34, 34), -90, 0, int(360 * tut), (0, 230, 255), 6, cv2.LINE_AA)
     if canli is not None:  # köşede kamera yerine yalnız el iskeleti
         en = max(120, W // 4)
         kucuk = el_cizimi(el, en, int(en * canli.shape[0] / canli.shape[1]))
@@ -587,7 +705,8 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     if not silgi_acik:
         durum = "Silgi KAPALI (E)"
     elif isinstance(el, MpEl):
-        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (işaret parmağı)"}.get(el.mod, "El bekleniyor")
+        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (işaret parmağı)",
+                 "avuc": "Avucunu açık tut: otomatik silme"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
     DUGMELER.clear()
@@ -595,7 +714,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         dugme_ciz(gor, "menu", "Menü (M)", 20, 100, 120),
         dugme_ciz(gor, "ac", "Aç (O)", 150, 100, 100),
         (f"{len(silgi.kutular)} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 12), (255, 255, 255), YAZI),
-        ("M menü · O aç · F örnek · R sıfırla · C kontrol · S kaydet · Q çıkış", (20, 44),
+        ("M menü · O aç · F örnek · A otomatik sil · R sıfırla · C kontrol · S kaydet · Q çıkış", (20, 44),
          (220, 220, 220), YAZI_KUCUK),
         (f"%{100 * oran:.0f}", (cx0 + 158, 103), (255, 255, 255), YAZI),
     ]
@@ -705,9 +824,10 @@ def ekran_menu(el, mesaj=None):
     satirlar += [("Silerken:", (40, 350), (255, 255, 255), YAZI),
                  ("1 parmak: sadece işaret parmağı açık  →  imleç", (40, 388), (220, 220, 220), YAZI),
                  ("2 parmak: işaret + orta parmak açık  →  silgi", (40, 424), (90, 230, 120), YAZI),
+                 ("Açık avuç (4 parmak) 1 sn tut  →  lekenin tamamı otomatik silinir", (40, 460), (0, 230, 255), YAZI),
                  ("Tuşlar çalışmazsa önce bu pencereye bir kez tıkla · Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
     if mesaj:
-        satirlar.append((mesaj, (40, 470), (255, 190, 60), YAZI))
+        satirlar.append((mesaj, (40, 500), (255, 190, 60), YAZI))
     pen = W // 4
     kucuk = el_cizimi(el, pen, int(pen * 9 / 16))
     kh, kw = kucuk.shape[:2]
@@ -824,6 +944,7 @@ def main():
     on_plana = 0  # pencere açılınca birkaç kare boyunca öne getirilir ki tuşlar ona gitsin
     son_kare = None
     fps = FpsSayaci()
+    avuc_t0 = None
     while True:
         canli = None
         if isinstance(el, MpEl):
@@ -866,7 +987,16 @@ def main():
                 silgi.yaricap = max(6, int(silgi.yaricap_taban * el.firca))
             silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
-            if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
+            # Açık avuç 1 sn tutulursa lekenin tamamı otomatik silinir
+            if isinstance(el, MpEl) and el.mod == "avuc" and silgi_acik:
+                avuc_t0 = avuc_t0 or time.time()
+                el.avuc_oran = min(1.0, (time.time() - avuc_t0) / 1.0)
+                if el.avuc_oran >= 1.0 and getattr(silgi, "otomatik_t0", None) is None and silgi.ilerleme() < 0.97:
+                    silgi.otomatik_baslat()
+            else:
+                avuc_t0, el.avuc_oran = None, 0.0
+            silgi.otomatik_adim()
+            if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None and getattr(silgi, "otomatik_t0", None) is None:
                 silgi.kontrol()
 
         fps.isaretle(fps.ekran)
@@ -909,6 +1039,8 @@ def main():
             if tus == ord("r"):
                 silgi.silinen[:] = 0
                 silgi.sonuc_metni = None
+            elif tus == ord("a"):
+                silgi.otomatik_baslat()
             elif tus == ord("c"):
                 silgi.kontrol()
             elif tus == ord("e"):

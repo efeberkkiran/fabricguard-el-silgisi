@@ -3,6 +3,7 @@
 Hareketler:
   sadece işaret parmağı açık          -> "imlec"  (imleç işaret parmağının ucunda)
   işaret + orta parmak açık           -> "silgi"  (silgi iki parmak ucunun ortasında)
+  dört parmak açık (açık avuç)        -> "avuc"   (basılı tutulunca leke otomatik silinir)
   diğer (yumruk, açık el, el yok)     -> "yok"
 
 Çıktı (stdout, ikili): her kare için [4 bayt json uzunluğu][json][4 bayt jpeg uzunluğu][jpeg]
@@ -73,6 +74,8 @@ def main():
                     bilgi.update(mod="silgi", x=(lm[8].x + lm[12].x) / 2, y=(lm[8].y + lm[12].y) / 2)
                 elif isaret and not orta:
                     bilgi.update(mod="imlec", x=lm[8].x, y=lm[8].y)
+                elif isaret and orta and acik(lm, "yuzuk") and acik(lm, "serce"):
+                    bilgi.update(mod="avuc", x=lm[9].x, y=lm[9].y)  # açık avuç: otomatik silme
                 else:
                     bilgi.update(x=lm[8].x, y=lm[8].y)
                 bilgi["el"] = [[round(n.x, 4), round(n.y, 4)] for n in lm]
