@@ -1,0 +1,69 @@
+# FabricGuard El Silgisi
+
+**YOLO ve el modeliyle kamerada leke silme.** Kumaştaki lekeyi YOLO bulur, piksel tabanlı görüntü işleme lekenin şeklini çıkarır, sen de kameraya iki parmağını gösterip lekeyi silersin. Bittiğinde YOLO tekrar bakar ve lekenin gidip gitmediğini söyler.
+
+![El Silgisi](docs/el_silgisi.png)
+
+## Nasıl çalışır?
+
+| Adım | Ne yapar | Yöntem |
+|---|---|---|
+| 1. Bul | Fotoğraftaki lekeyi kutuyla bulur | **YOLO26n** (FabricGuard leke modeli) |
+| 2. Maskele | Kutunun içinde lekenin gerçek şeklini çıkarır | LAB renk farkı, Otsu eşikleme, morfolojik açma/kapama |
+| 3. Hazırla | Lekenin silinmiş halini önceden üretir | Aynı kumaştan doku kopyalama, olmazsa OpenCV Telea onarımı |
+| 4. Parmak izle | Kamerada elini ve parmaklarını izler | **MediaPipe Hands** (21 eklem noktası) |
+| 5. Sil | Silginin geçtiği yerde maskenin içi lekesiz görüntüyle değişir | Piksel düzeyinde birleştirme |
+| 6. Kontrol | Son görüntüde leke kalıp kalmadığına bakar | **YOLO26n** |
+
+**Hareketler**
+
+- ☝️ Sadece işaret parmağı açık → **imleç** (gezdirirsin, silmez)
+- ✌️ İşaret + orta parmak açık → **silgi**
+
+El modeli kurulamazsa yedek yöntem devreye girer: poz YOLO'su (`yolo26n-pose`) bilek ve dirseği bulur, bileğin çevresindeki ten rengi (YCrCb) bölgeden parmak ucu çıkarılır; el kalkıkken silgi çalışır. Kamera yoksa fareyle silinebilir.
+
+## Çalıştırma (Windows)
+
+`EL_SILGI.bat` dosyasına çift tıkla. İlk açılışta gerekli ortamlar kurulur (YOLO için `.venv`, el modeli için `.venv_el`); sonraki açılışlar hızlıdır.
+
+| Tuş | İşlev |
+|---|---|
+| BOŞLUK | Kameradan fotoğraf çek |
+| O ya da **Fotoğraf aç** düğmesi | Bilgisayardan fotoğraf seç |
+| F | `ornekler/` klasöründen örnek lekeli fotoğraf |
+| C | YOLO ile kontrol et (leke %97 silinince kendiliğinden yapılır) |
+| R | Silmeyi sıfırla |
+| + / - | Silgi boyutu |
+| E | Silgiyi aç/kapat |
+| S | Önce/sonra görüntüsünü ve ekranı `sonuclar/el_silgisi/` içine kaydet |
+| Q / ESC | Çıkış |
+
+Bir fotoğrafı doğrudan açmak için dosyayı `EL_SILGI.bat` üstüne sürükleyebilirsin.
+
+## Başarı ve sınırlar
+
+Silme yöntemi FabricGuard doğrulama verisinde ölçüldü: YOLO'nun leke bulduğu 100 fotoğrafta, lekeli bölge tamamen silindikten sonra YOLO **77** fotoğrafta aynı yerde leke görmedi (yalnız doku kopyalama 39, yalnız Telea 59). Maskeyi GrabCut ile çıkarmak denendi; 72/100 ile Otsu'dan iyi olmadığı için kullanılmadı.
+
+- YOLO'nun "leke yok" demesi silinmiş yerin göze doğal göründüğünü kanıtlamaz; soluk iz kalabilir.
+- Desenli kumaşta (çizgi, kare) Telea dolgusu deseni bozar.
+- YOLO bazen baskı ya da logoyu leke sanabilir; silmeden önce sarı sınırı kontrol et.
+- El modeli iyi ışıkta ve elin kameraya tam göründüğü durumda en iyi çalışır.
+
+Silinmiş görüntü bir **önizlemedir**; kıyafetin temizlendikten sonra nasıl görüneceğini gösterir, ilanda gerçek fotoğraf yerine kullanılmamalıdır.
+
+## Dosyalar
+
+| Dosya | İçerik |
+|---|---|
+| `el_silgi.py` | Ana program: YOLO, maske, silgi, ekran |
+| `el_takip_mp.py` | Kamera + MediaPipe Hands; parmak hareketini ana programa gönderir (ayrı ortamda çalışır) |
+| `leke_kaldir.py` | Piksel tabanlı leke maskesi ve silme (doku kopyalama, Telea) |
+| `models/defect_detector_yolo26n.pt` | FabricGuard leke/yırtık modeli (YOLO26n, 960 px) |
+| `models/yolo26n-pose.pt` | Yedek el takibi için poz modeli (Ultralytics) |
+| `ornekler/` | Örnek lekeli kumaş fotoğrafları (FabricGuard v8 doğrulama verisinden, CC BY 4.0 kaynaklı) |
+
+## İlgili proje
+
+Leke modelinin eğitimi, veri seti ve web uygulaması: [FabricGuard AI](https://github.com/efeberkkiran/kiyafet-detection)
+
+YZM209 Sayısal Görüntü İşleme – Efe Berk Kıran (241478099), Samsun Üniversitesi Yazılım Mühendisliği

@@ -1,0 +1,594 @@
+"""El silgisi: lekeyi elinle sil.
+
+İki YOLO modeli + piksel tabanlı görüntü işleme:
+  1. Leke YOLO'su (bizim model) fotoğraftaki lekeyi bulur.
+  2. Piksel işleme lekenin maskesini çıkarır (LAB renk farkı + Otsu + morfoloji) ve
+     lekesiz halini önceden hazırlar (doku kopyalama / Telea).
+  3. El modeli (MediaPipe Hands, 21 nokta) parmakları izler:
+       sadece işaret parmağı açık  -> imleç
+       işaret + orta parmak açık   -> silgi
+     MediaPipe kurulu değilse yedek: poz YOLO'su (bilek/dirsek) + ten rengiyle parmak ucu,
+     el kalkıkken silgi.
+  5. Silginin geçtiği yerde leke maskesinin içi lekesiz görüntüyle değiştirilir:
+     leke parça parça silinir.
+  6. Bitince leke YOLO'su son görüntüye tekrar bakar: "Leke kalmadı" ya da "Hâlâ leke var".
+
+Tuşlar:  BOŞLUK  kameradan fotoğraf çek     O  bilgisayardan fotoğraf aç (ya da "Fotoğraf aç" düğmesi)
+         F  veri setinden örnek lekeli fotoğraf
+         R  silmeyi sıfırla   C  YOLO ile kontrol et   E  silgiyi aç/kapat
+         + / -  silgi boyutu   S  görüntüyü kaydet   Q / ESC  çıkış
+
+    python el_silgi.py                 # kamera
+    python el_silgi.py lekeli.jpg      # bu fotoğrafla başla
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from leke_kaldir import hala_var, kaldir, leke_maskesi
+except ImportError:  # FabricGuard deposunda dosyanın adı leke_kaldirma.py
+    from leke_kaldirma import hala_var, kaldir, leke_maskesi
+
+PROJE = Path(__file__).resolve().parent
+LEKE_MODELI = PROJE / "models" / "defect_detector_yolo26n.pt"
+POZ_MODELI = PROJE / "models" / "yolo26n-pose.pt"
+ORNEK_KLASOR = PROJE / "ornekler"  # elle seçilmiş gerçek lekeli kumaş fotoğrafları
+KAYIT = PROJE / "sonuclar" / "el_silgisi"
+ESIK = 0.15
+PENCERE = "FabricGuard - El Silgisi"
+EKRAN_GEN = 1100
+EKRAN_YUK = 680
+GENISLET = 1.4  # leke kutusu silme için büyütülür: lekenin kutu dışına taşan soluk halesi de silinsin
+
+# COCO poz noktaları
+BURUN_GOZ_KULAK = range(0, 5)
+DIRSEK = {"sol": 7, "sag": 8}
+BILEK = {"sol": 9, "sag": 10}
+
+
+def yazi_tipi(boyut):
+    for ad in ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"):
+        for yol in (Path("C:/Windows/Fonts") / ad, Path("/usr/share/fonts/truetype/dejavu") / ad):
+            if yol.is_file():
+                return ImageFont.truetype(str(yol), boyut)
+    return ImageFont.load_default()
+
+
+YAZI = yazi_tipi(22)
+YAZI_KUCUK = yazi_tipi(17)
+YAZI_BUYUK = yazi_tipi(34)
+
+
+def yaz(kare, satirlar):
+    """[(metin, (x, y), renk RGB, yazı tipi)] listesini Türkçe karakterlerle çizer."""
+    resim = Image.fromarray(cv2.cvtColor(kare, cv2.COLOR_BGR2RGB))
+    c = ImageDraw.Draw(resim)
+    for metin, xy, renk, yt in satirlar:
+        c.text(xy, metin, font=yt, fill=renk, stroke_width=3, stroke_fill=(0, 0, 0))
+    return cv2.cvtColor(np.array(resim), cv2.COLOR_RGB2BGR)
+
+
+def lekeleri_bul(model, kare):
+    sonuc = model.predict(kare, conf=ESIK, imgsz=960, classes=[1], verbose=False)[0]
+    return sonuc.boxes.xyxy.cpu().numpy()
+
+
+# ------------------------------------------------------------------ el takibi
+
+class ElTakip:
+    """Poz YOLO'su ile bilek/dirsek, ten rengiyle parmak ucu."""
+
+    def __init__(self, model):
+        self.model = model
+        self.uc = None          # yumuşatılmış parmak ucu (0-1 normalize)
+        self.kalkik = False
+        self.iskelet = None
+
+    def guncelle(self, kare):
+        h, w = kare.shape[:2]
+        sonuc = self.model.predict(kare, imgsz=480, conf=0.35, verbose=False)[0]
+        self.iskelet = None
+        if sonuc.keypoints is None or not len(sonuc.boxes):
+            self.uc, self.kalkik = None, False
+            return
+        alan = (sonuc.boxes.xywh[:, 2] * sonuc.boxes.xywh[:, 3]).cpu().numpy()
+        i = int(np.argmax(alan))
+        xy = sonuc.keypoints.xy[i].cpu().numpy()
+        guven = sonuc.keypoints.conf[i].cpu().numpy() if sonuc.keypoints.conf is not None else np.ones(17)
+        self.iskelet = (xy, guven)
+
+        # Görünen ve daha yukarıdaki bileği seç
+        adaylar = [(t, BILEK[t], DIRSEK[t]) for t in BILEK if guven[BILEK[t]] > 0.35]
+        if not adaylar:
+            self.uc, self.kalkik = None, False
+            return
+        _, b, d = min(adaylar, key=lambda a: xy[a[1], 1])
+        bilek = xy[b]
+        dirsek_var = guven[d] > 0.3
+        if dirsek_var:
+            yon = bilek - xy[d]
+            kol = float(np.linalg.norm(yon)) or 1.0
+            tahmin = bilek + 0.45 * yon
+            self.kalkik = bilek[1] < xy[d][1] - 0.15 * kol
+        else:
+            kol = 0.18 * h
+            tahmin = bilek + np.array([0, -0.35 * kol])
+            self.kalkik = True  # dirsek görünmüyorsa el kameraya yakın kabul edilir
+
+        uc = self.parmak_ucu(kare, bilek, kol, xy, guven) if self.kalkik else None
+        if uc is None:
+            uc = tahmin
+        uc = np.clip(uc / [w, h], 0, 1)
+        self.uc = uc if self.uc is None else 0.55 * uc + 0.45 * self.uc
+
+    @staticmethod
+    def parmak_ucu(kare, bilek, kol, xy, guven):
+        """Bileğin çevresindeki ten rengi bölgede bilekten en uzak noktayı döndürür."""
+        h, w = kare.shape[:2]
+        r = int(max(30, 0.9 * kol))
+        x0, y0 = int(max(0, bilek[0] - r)), int(max(0, bilek[1] - r))
+        x1, y1 = int(min(w, bilek[0] + r)), int(min(h, bilek[1] + 0.3 * r))
+        if x1 - x0 < 10 or y1 - y0 < 10:
+            return None
+        ycc = cv2.cvtColor(kare[y0:y1, x0:x1], cv2.COLOR_BGR2YCrCb)
+        ten = cv2.inRange(ycc, (0, 135, 80), (255, 180, 130))
+        # Yüzü dışarıda bırak
+        yuz = [xy[k] for k in BURUN_GOZ_KULAK if guven[k] > 0.3]
+        if yuz:
+            yuz = np.array(yuz)
+            m = 0.6 * max(np.ptp(yuz[:, 0]), 40)
+            cv2.rectangle(ten, (int(yuz[:, 0].min() - m - x0), int(yuz[:, 1].min() - 1.8 * m - y0)),
+                          (int(yuz[:, 0].max() + m - x0), int(yuz[:, 1].max() + 1.8 * m - y0)), 0, -1)
+        ten = cv2.morphologyEx(ten, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        n, etiket, ist, _ = cv2.connectedComponentsWithStats(ten)
+        if n < 2:
+            return None
+        bx, by = int(bilek[0] - x0), int(bilek[1] - y0)
+        # Bileğe en yakın büyük bileşen
+        en_iyi, en_iyi_uz = None, 1e9
+        for k in range(1, n):
+            if ist[k, cv2.CC_STAT_AREA] < 150:
+                continue
+            ys, xs = np.nonzero(etiket == k)
+            uz = float(np.min(np.hypot(xs - bx, ys - by)))
+            if uz < en_iyi_uz:
+                en_iyi, en_iyi_uz = (xs, ys), uz
+        if en_iyi is None or en_iyi_uz > 0.4 * r:
+            return None
+        xs, ys = en_iyi
+        j = int(np.argmax(np.hypot(xs - bx, ys - by)))
+        return np.array([xs[j] + x0, ys[j] + y0], np.float32)
+
+
+class MpEl:
+    """Ayrı ortamda çalışan el_takip_mp.py'den kare + parmak hareketi okur."""
+
+    def __init__(self, python, kamera):
+        self.uc, self.mod, self.kare, self.iskelet = None, "yok", None, None
+        self.kalkik = False
+        self.calisiyor = True
+        self.surec = subprocess.Popen([str(python), str(PROJE / "el_takip_mp.py"), str(kamera)],
+                                      stdout=subprocess.PIPE, cwd=str(PROJE))
+        self._kilit = threading.Lock()
+        self._son = None
+        threading.Thread(target=self._oku, daemon=True).start()
+
+    def _tam(self, n):
+        veri = b""
+        while len(veri) < n:
+            parca = self.surec.stdout.read(n - len(veri))
+            if not parca:
+                raise EOFError
+            veri += parca
+        return veri
+
+    def _oku(self):
+        try:
+            while True:
+                bilgi = json.loads(self._tam(struct.unpack("<I", self._tam(4))[0]))
+                jpeg = self._tam(struct.unpack("<I", self._tam(4))[0])
+                with self._kilit:
+                    self._son = (bilgi, jpeg)
+        except (EOFError, OSError, ValueError):
+            self.calisiyor = False
+
+    def guncelle(self):
+        with self._kilit:
+            son, self._son = self._son, None
+        if son is None:
+            return self.kare
+        bilgi, jpeg = son
+        self.kare = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        self.mod = bilgi["mod"]
+        if bilgi["x"] is None or self.mod == "yok":
+            self.uc = None if bilgi["x"] is None else self.uc
+            if bilgi["x"] is not None:
+                yeni = np.array([bilgi["x"], bilgi["y"]])
+                self.uc = yeni if self.uc is None else 0.5 * yeni + 0.5 * self.uc
+        else:
+            yeni = np.array([bilgi["x"], bilgi["y"]])
+            self.uc = yeni if self.uc is None else 0.5 * yeni + 0.5 * self.uc
+        self.kalkik = self.mod == "silgi"
+        return self.kare
+
+    def kapat(self):
+        try:
+            self.surec.terminate()
+        except OSError:
+            pass
+
+
+def mp_python():
+    aday = os.environ.get("EL_PY") or str(PROJE / ".venv_el" / "Scripts" / "python.exe")
+    return Path(aday) if Path(aday).is_file() else None
+
+
+# ------------------------------------------------------------------ silgi
+
+class Silgi:
+    def __init__(self, leke_modeli, kare):
+        self.model = leke_modeli
+        self.orijinal = kare
+        self.kutular = lekeleri_bul(leke_modeli, kare)
+        self.hazir = len(self.kutular) > 0
+        self.silinen = np.zeros(kare.shape[:2], np.uint8)
+        self.onceki = None
+        self.sonuc_metni = None
+        self.yaricap = max(18, int(0.035 * max(kare.shape[:2])))
+        if not self.hazir:
+            return
+        h, w = kare.shape[:2]
+        genis = []
+        for x0, y0, x1, y1 in self.kutular:
+            cx, cy, bw, bh = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * GENISLET, (y1 - y0) * GENISLET
+            genis.append([max(0, cx - bw / 2), max(0, cy - bh / 2), min(w, cx + bw / 2), min(h, cy + bh / 2)])
+        genis = np.array(genis)
+        self.maske = np.zeros(kare.shape[:2], np.uint8)
+        for k in genis:
+            self.maske |= leke_maskesi(kare, k)
+        temiz, _, _ = kaldir(kare, genis, "otomatik", np.random.default_rng(0))
+        self.temiz = temiz if temiz is not None else cv2.inpaint(kare, self.maske, 5, cv2.INPAINT_TELEA)
+        self.maske_alan = max(1, int((self.maske > 0).sum()))
+        kenar = cv2.morphologyEx(self.maske, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        self.kenar = kenar > 0
+
+    def sil(self, nokta):
+        """nokta: fotoğraf koordinatında (x, y) ya da None (silgi kalktı)."""
+        if nokta is None:
+            self.onceki = None
+            return
+        p = tuple(int(v) for v in nokta)
+        if self.onceki is not None:
+            cv2.line(self.silinen, self.onceki, p, 255, 2 * self.yaricap)
+        cv2.circle(self.silinen, p, self.yaricap, 255, -1)
+        self.onceki = p
+        self.sonuc_metni = None
+
+    def goruntu(self):
+        if not self.hazir:
+            return self.orijinal.copy()
+        silindi = (self.silinen > 0) & (self.maske > 0)
+        out = self.orijinal.copy()
+        out[silindi] = self.temiz[silindi]
+        return out
+
+    def ilerleme(self):
+        if not self.hazir:
+            return 0.0
+        return float(((self.silinen > 0) & (self.maske > 0)).sum()) / self.maske_alan
+
+    def kontrol(self):
+        sonra = lekeleri_bul(self.model, self.goruntu())
+        kaldi = hala_var(self.kutular, sonra)
+        self.sonuc_metni = ("YOLO hâlâ leke görüyor - silmeye devam et", (255, 190, 60)) if kaldi else \
+                           ("YOLO kontrolü: leke kalmadı", (90, 230, 120))
+        return not kaldi
+
+
+# ------------------------------------------------------------------ ekran
+
+def olcekle(kare):
+    h, w = kare.shape[:2]
+    s = min(EKRAN_GEN / w, EKRAN_YUK / h)
+    return cv2.resize(kare, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA), s
+
+
+def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
+    resim = silgi.goruntu()
+    if silgi.hazir:
+        resim[silgi.kenar & (silgi.silinen == 0)] = (60, 220, 255)  # silinmemiş leke sınırı
+    for k in silgi.kutular:
+        cv2.rectangle(resim, (int(k[0]), int(k[1])), (int(k[2]), int(k[3])), (0, 170, 255), 2)
+    gor, s = olcekle(resim)
+    H, W = gor.shape[:2]
+    if el.uc is not None:
+        c = (int(el.uc[0] * W), int(el.uc[1] * H))
+        renk = (80, 230, 80) if aktif else (180, 180, 180)
+        cv2.circle(gor, c, max(6, int(silgi.yaricap * s)), renk, 3, cv2.LINE_AA)
+        cv2.circle(gor, c, 4, renk, -1, cv2.LINE_AA)
+    # Köşede canlı kamera + iskelet
+    if canli is not None:
+        kucuk = canli.copy()
+        if getattr(el, "iskelet", None) is not None:
+            xy, g = el.iskelet
+            for a, b in ((5, 7), (7, 9), (6, 8), (8, 10), (5, 6)):
+                if g[a] > 0.3 and g[b] > 0.3:
+                    cv2.line(kucuk, tuple(map(int, xy[a])), tuple(map(int, xy[b])), (0, 255, 255), 4)
+        if el.uc is not None:
+            ch, cw = kucuk.shape[:2]
+            cv2.circle(kucuk, (int(el.uc[0] * cw), int(el.uc[1] * ch)), 10, (80, 230, 80), -1)
+        kucuk = cv2.resize(kucuk, (W // 4, int(W / 4 * kucuk.shape[0] / kucuk.shape[1])))
+        kh, kw = kucuk.shape[:2]
+        gor[H - kh - 10:H - 10, W - kw - 10:W - 10] = kucuk
+        cv2.rectangle(gor, (W - kw - 10, H - kh - 10), (W - 10, H - 10), (255, 255, 255), 2)
+    # İlerleme çubuğu
+    oran = silgi.ilerleme()
+    cv2.rectangle(gor, (20, H - 40), (20 + 300, H - 20), (60, 60, 60), -1)
+    cv2.rectangle(gor, (20, H - 40), (20 + int(300 * min(1, oran)), H - 20), (80, 200, 80), -1)
+    if not silgi_acik:
+        durum = "Silgi KAPALI (E)"
+    elif isinstance(el, MpEl):
+        durum = {"silgi": "SİLGİ (2 parmak)", "imlec": "İmleç (işaret parmağı)"}.get(el.mod, "El bekleniyor")
+    else:
+        durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
+    dugme = dugme_ciz(gor)
+    satirlar = [
+        dugme,
+        (f"{len(silgi.kutular)} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 14), (255, 255, 255), YAZI),
+        ("BOŞLUK foto · O aç · F örnek · R sıfırla · C kontrol · S kaydet · Q çıkış",
+         (20, 46), (220, 220, 220), YAZI_KUCUK),
+        (f"%{100 * oran:.0f}", (330, H - 46), (255, 255, 255), YAZI),
+    ]
+    if el.uc is None and canli is not None:
+        satirlar.append(("Elini kameraya göster: işaret parmağı = imleç, işaret + orta = silgi"
+                         if isinstance(el, MpEl) else "Kamerada kolunu ve elini göster",
+                         (20, 74), (255, 200, 80), YAZI_KUCUK))
+    if silgi.sonuc_metni:
+        satirlar.append((silgi.sonuc_metni[0], (20, H // 2 - 20), silgi.sonuc_metni[1], YAZI_BUYUK))
+    return yaz(gor, satirlar)
+
+
+def ekran_cek(canli, mesaj=None):
+    gor, _ = olcekle(canli)
+    dugme = dugme_ciz(gor)
+    satirlar = [("Lekeli kıyafeti kameraya tut ve BOŞLUK'a bas", (20, 14), (255, 255, 255), YAZI),
+                ("O: bilgisayardan fotoğraf aç · F: veri setinden örnek · Q: çıkış", (20, 46), (220, 220, 220), YAZI_KUCUK),
+                dugme]
+    if mesaj:
+        satirlar.append((mesaj, (20, 150), (255, 190, 60), YAZI))
+    return yaz(gor, satirlar)
+
+
+def gercek_leke_mi(yol, kutular, kare_boyut):
+    """YOLO kutularından biri, veri setinde elle etiketlenmiş bir lekeyle örtüşüyor mu?
+    (Desen, logo ya da baskıyı leke sanan örnekler demoda gösterilmesin.)"""
+    etiket = yol.parent.parent.parent / "labels" / yol.parent.name / f"{yol.stem}.txt"
+    if not etiket.is_file():
+        return False
+    h, w = kare_boyut
+    for satir in etiket.read_text(encoding="utf-8").splitlines():
+        p = satir.split()
+        if len(p) < 5 or p[0] != "1":
+            continue
+        cx, cy, bw, bh = map(float, p[1:5])
+        e = ((cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h)
+        for k in kutular:
+            ix = max(0, min(e[2], k[2]) - max(e[0], k[0]))
+            iy = max(0, min(e[3], k[3]) - max(e[1], k[1]))
+            birlesim = (e[2] - e[0]) * (e[3] - e[1]) + (k[2] - k[0]) * (k[3] - k[1]) - ix * iy
+            if birlesim > 0 and ix * iy / birlesim > 0.3:
+                return True
+    return False
+
+
+DUGME = {"kutu": None}  # ekrandaki "Fotoğraf aç" düğmesi (x0, y0, x1, y1)
+
+
+def dosya_sec():
+    """Windows dosya seçme penceresiyle bir fotoğraf seçtirir; iptal edilirse None."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        print("Dosya penceresi açılamadı (tkinter yok). Fotoğrafı EL_SILGI.bat dosyasının üstüne sürükleyebilirsin.")
+        return None
+    kok = tk.Tk()
+    kok.withdraw()
+    kok.attributes("-topmost", True)
+    yol = filedialog.askopenfilename(title="Lekeli kumaş fotoğrafı seç",
+                                     filetypes=[("Fotoğraflar", "*.jpg *.jpeg *.png *.bmp *.webp"), ("Tüm dosyalar", "*.*")])
+    kok.destroy()
+    return Path(yol) if yol else None
+
+
+def fotograf_ac(leke_modeli, yol):
+    kare = cv2.imdecode(np.fromfile(str(yol), np.uint8), cv2.IMREAD_COLOR)
+    if kare is None:
+        return None, "Fotoğraf okunamadı"
+    h, w = kare.shape[:2]
+    if max(h, w) > 1600:  # çok büyük fotoğraf küçültülür
+        kare = cv2.resize(kare, None, fx=1600 / max(h, w), fy=1600 / max(h, w), interpolation=cv2.INTER_AREA)
+    elif max(h, w) < 700:
+        kare = cv2.resize(kare, None, fx=700 / max(h, w), fy=700 / max(h, w), interpolation=cv2.INTER_CUBIC)
+    return Silgi(leke_modeli, kare), None
+
+
+def dugme_ciz(gor):
+    H, W = gor.shape[:2]
+    x0, y0, x1, y1 = 20, 104, 212, 142
+    cv2.rectangle(gor, (x0, y0), (x1, y1), (60, 60, 200), -1)
+    cv2.rectangle(gor, (x0, y0), (x1, y1), (255, 255, 255), 2)
+    DUGME["kutu"] = (x0, y0, x1, y1)
+    return ("Fotoğraf aç (O)", (x0 + 14, y0 + 6), (255, 255, 255), YAZI)
+
+
+def ornek_fotograf(leke_modeli) -> "Silgi | None":
+    if not ORNEK_KLASOR.is_dir():
+        return None
+    yollar = [p for p in ORNEK_KLASOR.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}]
+    random.shuffle(yollar)
+    for yol in yollar[:80]:
+        kare = cv2.imdecode(np.fromfile(str(yol), np.uint8), cv2.IMREAD_COLOR)
+        if kare is None:
+            continue
+        h, w = kare.shape[:2]
+        if max(h, w) < 900:  # küçük fotoğrafı büyüt ki silgi rahat kullanılsın
+            kare = cv2.resize(kare, None, fx=900 / max(h, w), fy=900 / max(h, w), interpolation=cv2.INTER_CUBIC)
+        silgi = Silgi(leke_modeli, kare)
+        etiketli = (yol.parent.parent.parent / "labels").is_dir()
+        if not silgi.hazir or (etiketli and not gercek_leke_mi(yol, silgi.kutular, kare.shape[:2])):
+            continue
+        silgi.silinen[:] = 255  # tamamen silinince YOLO temiz diyor mu? Demo için öyle örnekler seçilir
+        if silgi.kontrol():
+            silgi.silinen[:] = 0
+            silgi.sonuc_metni = None
+            return silgi
+    return None
+    return None
+
+
+# ------------------------------------------------------------------ ana döngü
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("fotograf", nargs="?", type=Path)
+    ap.add_argument("--kamera", type=int, default=0)
+    s = ap.parse_args()
+
+    from ultralytics import YOLO
+    print("Modeller yükleniyor...")
+    leke_modeli = YOLO(str(LEKE_MODELI))
+    mp_py = mp_python()
+    kamera = None
+    if mp_py is not None:
+        print("El modeli: MediaPipe Hands (işaret = imleç, işaret + orta = silgi)")
+        el = MpEl(mp_py, s.kamera)
+        bekle = time.time()
+        while el.calisiyor and el.guncelle() is None and time.time() - bekle < 20:
+            time.sleep(0.05)
+        kamera_var = el.kare is not None
+        if not kamera_var:
+            el.kapat()
+    if mp_py is None or not kamera_var:
+        print("El modeli: poz YOLO'su + ten rengi (yedek yöntem, el kalkıkken silgi)")
+        poz_modeli = YOLO(str(POZ_MODELI) if POZ_MODELI.is_file() else "yolo26n-pose.pt")
+        el = ElTakip(poz_modeli)
+        kamera = cv2.VideoCapture(s.kamera, cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else cv2.VideoCapture(s.kamera)
+        kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        kamera_var = kamera.isOpened()
+    if not kamera_var:
+        print("Kamera açılamadı. Fotoğrafla açıp el yerine fareyle silebilirsin.")
+
+    silgi = None
+    if s.fotograf:
+        silgi, _ = fotograf_ac(leke_modeli, s.fotograf)
+    mesaj = None
+    silgi_acik = True
+    fare = {"nokta": None, "basili": False, "ac": False}
+
+    def fare_olayi(olay, x, y, bayrak, _):
+        k = DUGME["kutu"]
+        if k and k[0] <= x <= k[2] and k[1] <= y <= k[3]:
+            if olay == cv2.EVENT_LBUTTONDOWN:
+                fare["ac"] = True
+            fare["basili"] = False
+            return
+        fare["basili"] = bool(bayrak & cv2.EVENT_FLAG_LBUTTON)
+        fare["nokta"] = (x, y)
+
+    cv2.namedWindow(PENCERE, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(PENCERE, fare_olayi)
+    son_kare = None
+    while True:
+        canli = None
+        if isinstance(el, MpEl):
+            canli = el.guncelle()
+            if canli is not None:
+                son_kare = canli
+        elif kamera_var:
+            ok, kare = kamera.read()
+            if ok:
+                canli = cv2.flip(kare, 1)  # ayna: elini sağa götürünce imleç de sağa gider
+                son_kare = canli
+
+        if silgi is None or not silgi.hazir:
+            if silgi is not None and not silgi.hazir:
+                mesaj, silgi = "YOLO bu fotoğrafta leke bulamadı, tekrar dene", None
+            ekran = ekran_cek(canli if canli is not None else np.zeros((720, 1280, 3), np.uint8), mesaj)
+        else:
+            aktif = False
+            if isinstance(el, MpEl):
+                aktif = silgi_acik and el.mod == "silgi" and el.uc is not None
+            elif canli is not None:
+                el.guncelle(canli)
+                aktif = silgi_acik and el.kalkik and el.uc is not None
+            gor_h, gor_w = olcekle(silgi.orijinal)[0].shape[:2]
+            if fare["basili"] and fare["nokta"]:  # kamera yoksa ya da yedek olarak fareyle silme
+                fx, fy = fare["nokta"]
+                el.uc, aktif = np.array([fx / gor_w, fy / gor_h]), True
+            h, w = silgi.orijinal.shape[:2]
+            silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
+            ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
+            if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
+                silgi.kontrol()
+
+        cv2.imshow(PENCERE, ekran)
+        tus = cv2.waitKey(1) & 0xFF
+        if tus in (ord("q"), 27) or cv2.getWindowProperty(PENCERE, cv2.WND_PROP_VISIBLE) < 1:
+            break
+        if tus == ord(" ") and son_kare is not None:
+            mesaj, silgi = None, Silgi(leke_modeli, son_kare.copy())
+        elif tus == ord("o") or fare["ac"]:
+            fare["ac"] = False
+            yol = dosya_sec()
+            if yol is not None:
+                yeni, hata = fotograf_ac(leke_modeli, yol)
+                if hata:
+                    mesaj = hata
+                else:
+                    mesaj, silgi = None, yeni
+        elif tus == ord("f"):
+            ornek = ornek_fotograf(leke_modeli)
+            mesaj, silgi = (None, ornek) if ornek is not None else ("Örnek bulunamadı", None)
+        elif silgi is not None and silgi.hazir:
+            if tus == ord("r"):
+                silgi.silinen[:] = 0
+                silgi.sonuc_metni = None
+            elif tus == ord("c"):
+                silgi.kontrol()
+            elif tus == ord("e"):
+                silgi_acik = not silgi_acik
+            elif tus in (ord("+"), ord("=")):
+                silgi.yaricap = int(silgi.yaricap * 1.25)
+            elif tus == ord("-"):
+                silgi.yaricap = max(6, int(silgi.yaricap / 1.25))
+            elif tus == ord("s"):
+                KAYIT.mkdir(parents=True, exist_ok=True)
+                yol = KAYIT / f"el_silgisi_{time.strftime('%H%M%S')}.jpg"
+                cv2.imencode(".jpg", np.hstack([silgi.orijinal, silgi.goruntu()]))[1].tofile(str(yol))
+                cv2.imencode(".jpg", ekran)[1].tofile(str(KAYIT / f"ekran_{time.strftime('%H%M%S')}.jpg"))
+                silgi.sonuc_metni = (f"Kaydedildi: sonuclar/el_silgisi/{yol.name}", (255, 255, 255))
+    if isinstance(el, MpEl):
+        el.kapat()
+    if kamera is not None:
+        kamera.release()
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()

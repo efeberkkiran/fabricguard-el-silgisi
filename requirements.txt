@@ -1,0 +1,4 @@
+ultralytics>=8.4,<9
+opencv-python
+pillow
+numpy

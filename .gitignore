@@ -1,0 +1,5 @@
+.venv/
+.venv_el/
+__pycache__/
+sonuclar/
+*.pyc
