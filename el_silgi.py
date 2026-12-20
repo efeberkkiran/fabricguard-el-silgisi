@@ -483,7 +483,13 @@ class Silgi:
             self.klon_evre = "bekle"
             return
         if self.klon_evre == "bekle":
-            return
+            # Parmakları kapatmak gerekmez: kopyalanan bölgeden dışarı çıkınca sürme başlar
+            x0, y0, x1, y1 = self.klon_kutu
+            r = self.yaricap
+            if x0 - r <= p[0] <= x1 + r and y0 - r <= p[1] <= y1 + r:
+                return
+            self.klon_evre = "hazir"
+            self.klon_onceki = None
         onceki = self.klon_onceki or p
         adim = max(1, self.yaricap // 3)
         n = max(1, int(np.hypot(p[0] - onceki[0], p[1] - onceki[1]) // adim))
@@ -665,7 +671,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
     if klon:
         durum = {"kaynak": "DOKU: temiz kumaşa dokun (kopyala)",
-                 "bekle": "Doku kopyalandı, parmaklarını kapat",
+                 "bekle": "Doku kopyalandı: lekenin üstüne götür",
                  "hazir": "DOKU: lekenin üstüne sür"}[silgi.klon_evre]
     DUGMELER.clear()
     satirlar = [
