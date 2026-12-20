@@ -110,6 +110,7 @@ class ElTakip:
         xy = sonuc.keypoints.xy[i].cpu().numpy()
         guven = sonuc.keypoints.conf[i].cpu().numpy() if sonuc.keypoints.conf is not None else np.ones(17)
         self.iskelet = (xy, guven)
+        self.kare_boyut = (w, h)
 
         # Görünen ve daha yukarıdaki bileği seç
         adaylar = [(t, BILEK[t], DIRSEK[t]) for t in BILEK if guven[BILEK[t]] > 0.35]
@@ -178,7 +179,7 @@ class MpEl:
     """Ayrı ortamda çalışan el_takip_mp.py'den kare + parmak hareketi okur."""
 
     def __init__(self, python, kamera):
-        self.uc, self.mod, self.kare, self.iskelet = None, "yok", None, None
+        self.uc, self.mod, self.kare, self.iskelet, self.el_noktalari = None, "yok", None, None, None
         self.kalkik = False
         self.calisiyor = True
         self.surec = subprocess.Popen([str(python), str(PROJE / "el_takip_mp.py"), str(kamera)],
@@ -214,6 +215,7 @@ class MpEl:
         bilgi, jpeg = son
         self.kare = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         self.mod = bilgi["mod"]
+        self.el_noktalari = bilgi.get("el")
         if bilgi["x"] is None or self.mod == "yok":
             self.uc = None if bilgi["x"] is None else self.uc
             if bilgi["x"] is not None:
@@ -299,6 +301,52 @@ class Silgi:
         return not kaldi
 
 
+# ------------------------------------------------------------------ gizlilik
+
+EL_BAGLARI = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11),
+              (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20))
+def yuz_gizle(kare, el):
+    """Yedek yöntemde (MediaPipe yoksa) poz YOLO'sunun burun/göz/kulak noktalarından yüzü pikselleştirir."""
+    if getattr(el, "iskelet", None) is None:
+        return kare
+    xy, g = el.iskelet
+    bas = np.array([xy[k] for k in range(5) if g[k] > 0.3])
+    if len(bas) < 2:
+        return kare
+    h, w = kare.shape[:2]
+    gen = max(float(np.ptp(bas[:, 0])), 40.0)
+    x0, x1 = int(max(0, bas[:, 0].min() - 0.8 * gen)), int(min(w, bas[:, 0].max() + 0.8 * gen))
+    y0, y1 = int(max(0, bas[:, 1].min() - 1.6 * gen)), int(min(h, bas[:, 1].max() + 1.4 * gen))
+    if x1 - x0 > 4 and y1 - y0 > 4:
+        p = cv2.resize(kare[y0:y1, x0:x1], (8, 8), interpolation=cv2.INTER_AREA)
+        kare[y0:y1, x0:x1] = cv2.resize(p, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
+    return kare
+
+
+def el_cizimi(el, en, boy):
+    """Köşe penceresi: kamera görüntüsü yerine koyu zemin üstünde yalnız el/kol hareketi."""
+    tuval = np.full((boy, en, 3), 35, np.uint8)
+    noktalar = getattr(el, "el_noktalari", None)
+    renk = (80, 230, 80) if getattr(el, "mod", "") == "silgi" or getattr(el, "kalkik", False) else (200, 200, 200)
+    if noktalar:
+        pts = [(int(x * en), int(y * boy)) for x, y in noktalar]
+        for a, b in EL_BAGLARI:
+            cv2.line(tuval, pts[a], pts[b], renk, 3, cv2.LINE_AA)
+        for q in pts:
+            cv2.circle(tuval, q, 4, (255, 255, 255), -1, cv2.LINE_AA)
+    elif getattr(el, "iskelet", None) is not None:
+        xy, g = el.iskelet
+        cw, ch = getattr(el, "kare_boyut", (en, boy))
+        for a, b in ((5, 7), (7, 9), (6, 8), (8, 10), (5, 6)):
+            if g[a] > 0.3 and g[b] > 0.3:
+                pa = (int(xy[a][0] / cw * en), int(xy[a][1] / ch * boy))
+                pb = (int(xy[b][0] / cw * en), int(xy[b][1] / ch * boy))
+                cv2.line(tuval, pa, pb, renk, 4, cv2.LINE_AA)
+    if el.uc is not None:
+        cv2.circle(tuval, (int(el.uc[0] * en), int(el.uc[1] * boy)), 9, renk, -1, cv2.LINE_AA)
+    return tuval
+
+
 # ------------------------------------------------------------------ ekran
 
 def olcekle(kare):
@@ -322,16 +370,8 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         cv2.circle(gor, c, 4, renk, -1, cv2.LINE_AA)
     # Köşede canlı kamera + iskelet
     if canli is not None:
-        kucuk = canli.copy()
-        if getattr(el, "iskelet", None) is not None:
-            xy, g = el.iskelet
-            for a, b in ((5, 7), (7, 9), (6, 8), (8, 10), (5, 6)):
-                if g[a] > 0.3 and g[b] > 0.3:
-                    cv2.line(kucuk, tuple(map(int, xy[a])), tuple(map(int, xy[b])), (0, 255, 255), 4)
-        if el.uc is not None:
-            ch, cw = kucuk.shape[:2]
-            cv2.circle(kucuk, (int(el.uc[0] * cw), int(el.uc[1] * ch)), 10, (80, 230, 80), -1)
-        kucuk = cv2.resize(kucuk, (W // 4, int(W / 4 * kucuk.shape[0] / kucuk.shape[1])))
+        en = W // 4
+        kucuk = el_cizimi(el, en, int(en * canli.shape[0] / canli.shape[1]))
         kh, kw = kucuk.shape[:2]
         gor[H - kh - 10:H - 10, W - kw - 10:W - 10] = kucuk
         cv2.rectangle(gor, (W - kw - 10, H - kh - 10), (W - 10, H - 10), (255, 255, 255), 2)
@@ -523,7 +563,9 @@ def main():
         elif kamera_var:
             ok, kare = kamera.read()
             if ok:
-                canli = cv2.flip(kare, 1)  # ayna: elini sağa götürünce imleç de sağa gider
+                canli = cv2.flip(kare, 1)  # ayna görüntü
+                el.guncelle(canli)
+                canli = yuz_gizle(canli, el)  # yüz pikselleştirilir
                 son_kare = canli
 
         if silgi is None or not silgi.hazir:
@@ -535,7 +577,6 @@ def main():
             if isinstance(el, MpEl):
                 aktif = silgi_acik and el.mod == "silgi" and el.uc is not None
             elif canli is not None:
-                el.guncelle(canli)
                 aktif = silgi_acik and el.kalkik and el.uc is not None
             gor_h, gor_w = olcekle(silgi.orijinal)[0].shape[:2]
             if fare["basili"] and fare["nokta"]:  # kamera yoksa ya da yedek olarak fareyle silme

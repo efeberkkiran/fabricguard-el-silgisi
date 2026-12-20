@@ -49,6 +49,8 @@ Silme yöntemi FabricGuard doğrulama verisinde ölçüldü: YOLO'nun leke buldu
 - YOLO bazen baskı ya da logoyu leke sanabilir; silmeden önce sarı sınırı kontrol et.
 - El modeli iyi ışıkta ve elin kameraya tam göründüğü durumda en iyi çalışır.
 
+**Gizlilik:** Kamera görüntüsündeki yüzler pikselleştirilir; köşedeki küçük pencerede kamera görüntüsü yerine yalnız el iskeleti (eklem noktaları) çizilir.
+
 Silinmiş görüntü bir **önizlemedir**; kıyafetin temizlendikten sonra nasıl görüneceğini gösterir, ilanda gerçek fotoğraf yerine kullanılmamalıdır.
 
 ## Dosyalar
