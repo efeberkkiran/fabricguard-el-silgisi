@@ -66,6 +66,7 @@ Silinmiş görüntü bir **önizlemedir**; kıyafetin temizlendikten sonra nası
 | `leke_kaldir.py` | Piksel tabanlı leke maskesi ve silme (doku kopyalama, Telea) |
 | `models/defect_detector_yolo26n.pt` | FabricGuard leke/yırtık modeli (YOLO26n, 960 px) |
 | `models/yolo26n-pose.pt` | Yedek el takibi için poz modeli (Ultralytics) |
+| `rapor/` | 7. hafta ilerleme raporu (PDF) |
 | `ornekler/` | Seçilmiş 6 örnek lekeli kumaş fotoğrafı (FabricGuard v8 doğrulama verisinden; tam silindiğinde YOLO temiz diyor ve iz kalmıyor). F her basışta sıradakini getirir |
 
 ## İlgili proje
