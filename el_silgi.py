@@ -316,7 +316,7 @@ class MpEl:
             self.uc = None
             self.suzgec.sifirla()
         else:
-            self.uc = self.suzgec([bilgi["x"], bilgi["y"]])
+            self.uc = np.clip(self.suzgec([bilgi["x"], bilgi["y"]]), 0.0, 1.0)  # el kadrajdan taşınca sınırda kalsın
         n = self.el_noktalari
         if self.mod == "silgi" and n:
             # İşaret ve orta parmak uçlarının açıklığı, elin boyuna (bilek - orta parmak kökü) oranlanır
@@ -719,13 +719,37 @@ class Silgi:
         self.sonuc_metni = ("Son eklenen leke geri alındı", (255, 220, 80))
         return True
 
-    def leke_ekle(self, nokta):
-        """YOLO'nun kaçırdığı, kullanıcının gösterdiği lekeyi piksel tabanlı işlemeyle bulup maskeye ekler."""
-        bulunan = nokta_maskesi(self.orijinal, nokta, self.maske)
-        if bulunan is None:
-            self.sonuc_metni = ("Burada leke bulunamadı", (255, 190, 60))
+    def kutu_ekle(self, kutu):
+        """Kullanıcının çerçevelediği lekeyi ekler: çerçeve, YOLO kutusu gibi kullanılır ve içindeki leke
+        sıkı piksel maskesiyle çıkarılır. Kullanıcı yeri gösterdiği için soluk/gri lekeler de alınır."""
+        h, w = self.orijinal.shape[:2]
+        x0, y0, x1, y1 = [int(v) for v in kutu]
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 - x0 < 6 or y1 - y0 < 6:
             return False
-        parca, renkli = bulunan
+        ic = np.zeros((h, w), np.uint8)
+        ic[y0:y1, x0:x1] = 255
+        d = _renk_sapmasi(self.orijinal)
+        tepe = float(np.percentile(d[y0:y1, x0:x1], 99))
+        if tepe >= 7:  # renkli leke: renk sapmasıyla (desen ve çizgiler korunur, yalnız renk düzeltilir)
+            parca = ((d > max(4.0, 0.3 * tepe)) & (ic > 0)).astype(np.uint8) * 255
+            parca = cv2.morphologyEx(parca, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+            parca = cv2.dilate(parca, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+            parca[self.maske > 0] = 0
+            if parca.sum() / 255 >= 0.0004 * h * w:
+                return self._parca_ekle(parca, True)
+        parca = siki_maske(self.orijinal, (x0, y0, x1, y1))
+        parca &= cv2.dilate(ic, np.ones((15, 15), np.uint8))  # çerçevenin çok dışına taşmasın
+        parca[self.maske > 0] = 0
+        if parca.sum() / 255 < 0.15 * (x1 - x0) * (y1 - y0) * 0.1:  # piksel farkı yoksa çerçevenin içi alınır
+            parca = np.zeros((h, w), np.uint8)
+            cv2.ellipse(parca, ((x0 + x1) // 2, (y0 + y1) // 2), ((x1 - x0) // 2, (y1 - y0) // 2), 0, 0, 360, 255, -1)
+            parca[self.maske > 0] = 0
+        if not parca.any():
+            return False
+        return self._parca_ekle(parca, False)
+
+    def _parca_ekle(self, parca, renkli):
         self._ekler = getattr(self, "_ekler", []) + [(self.maske.copy(), self.renk_maske.copy())]
         self.maske |= parca
         if renkli:
@@ -735,6 +759,15 @@ class Silgi:
         self._hazirla()
         self.sonuc_metni = ("Leke eklendi (piksel işleme)", (90, 230, 120))
         return True
+
+    def leke_ekle(self, nokta):
+        """YOLO'nun kaçırdığı, kullanıcının gösterdiği lekeyi piksel tabanlı işlemeyle bulup maskeye ekler."""
+        bulunan = nokta_maskesi(self.orijinal, nokta, self.maske)
+        if bulunan is None:
+            self.sonuc_metni = ("Leke bulunamadı: farenin sağ tuşuyla çerçeve çiz", (255, 190, 60))
+            return False
+        parca, renkli = bulunan
+        return self._parca_ekle(parca, renkli)
 
     def otomatik_baslat(self, sure=1.2):
         """Bütün lekeyi, merkezinden dışa doğru yayılan bir dalgayla kendiliğinden siler."""
@@ -943,7 +976,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         dugme_ciz(gor, "menu", "Menü (M)", 20, 100, 120),
         dugme_ciz(gor, "ac", "Aç (O)", 150, 100, 100),
         (f"{len(silgi.kutular) + len(getattr(silgi, 'ek_kutular', []))} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 12), (255, 255, 255), YAZI),
-        ("M menü · O aç · F örnek · A otomatik · L leke ekle · Z geri al · R sıfırla · C kontrol · S kaydet", (20, 44),
+        ("M menü · O aç · F örnek · A otomatik · L / sağ tuş çerçeve: leke ekle · Z geri al · R sıfırla · C kontrol", (20, 44),
          (220, 220, 220), YAZI_KUCUK),
         (f"%{100 * oran:.0f}", (cx0 + 158, 103), (255, 255, 255), YAZI),
     ]
@@ -1156,7 +1189,7 @@ def main():
         silgi, _ = fotograf_ac(leke_modeli, s.fotograf)
     mesaj = None
     silgi_acik = True
-    fare = {"nokta": None, "basili": False, "tik": None, "sag": None}
+    fare = {"nokta": None, "basili": False, "tik": None, "sag": None, "sag_kutu": None, "cerceve": None}
     bekleme = {"yer": None, "t0": 0.0, "kullanildi": False}  # işaret parmağını lekede tutma
     kamera_modu = False
 
@@ -1169,8 +1202,17 @@ def main():
                 return
         fare["basili"] = bool(bayrak & cv2.EVENT_FLAG_LBUTTON)
         fare["nokta"] = (x, y)
-        if olay == cv2.EVENT_RBUTTONDOWN:  # sağ tık: YOLO'nun kaçırdığı lekeyi ekle
-            fare["sag"] = (x, y)
+        if olay == cv2.EVENT_RBUTTONDOWN:  # sağ tuş: basılı tutup sürükleyerek lekenin çevresine çerçeve çiz
+            fare["cerceve"] = [(x, y), (x, y)]
+        elif olay == cv2.EVENT_MOUSEMOVE and fare.get("cerceve") and (bayrak & cv2.EVENT_FLAG_RBUTTON):
+            fare["cerceve"][1] = (x, y)
+        elif olay == cv2.EVENT_RBUTTONUP and fare.get("cerceve"):
+            (x0, y0), _ = fare["cerceve"]
+            fare["cerceve"] = None
+            if abs(x - x0) < 8 and abs(y - y0) < 8:
+                fare["sag"] = (x, y)  # sürüklemeden tık: o noktadaki lekeyi bul
+            else:
+                fare["sag_kutu"] = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
 
     cv2.namedWindow(PENCERE, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(PENCERE, fare_olayi)
@@ -1220,12 +1262,16 @@ def main():
                 silgi.yaricap = max(6, int(silgi.yaricap_taban * el.firca))
             silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
+            if fare.get("cerceve"):  # çizilmekte olan çerçeve
+                (ax, ay), (bx, by) = fare["cerceve"]
+                cv2.rectangle(ekran, (ax, ay), (bx, by), (255, 220, 80), 2, cv2.LINE_AA)
             # İşaret parmağı bir yerde 1 sn sabit tutulursa: oradaki (YOLO'nun kaçırdığı) leke eklenir
             if isinstance(el, MpEl) and el.mod == "imlec" and el.uc is not None:
                 if bekleme["yer"] is None or np.hypot(*(el.uc - bekleme["yer"])) > 0.012:
                     bekleme.update(yer=el.uc.copy(), t0=time.time(), kullanildi=False)
                 # Zaten leke olan yerde ya da işaret yeni gelmişken saymaz; 1,5 sn sabit tutmak gerekir
-                py_, px_ = int(el.uc[1] * (h - 1)), int(el.uc[0] * (w - 1))
+                py_ = int(np.clip(el.uc[1], 0, 1) * (h - 1))
+                px_ = int(np.clip(el.uc[0], 0, 1) * (w - 1))
                 lekede = silgi.maske[py_, px_] > 0
                 el.isaret_oran = 0.0 if (bekleme["kullanildi"] or lekede) else min(1.0, (time.time() - bekleme["t0"]) / 1.5)
                 if el.isaret_oran >= 1.0 and not bekleme["kullanildi"]:
@@ -1238,6 +1284,11 @@ def main():
                 fare["sag"] = None
                 if fy >= oy:
                     silgi.leke_ekle(((fx - ox) / gor_w * w, (fy - oy) / gor_h * h))
+            if fare["sag_kutu"] is not None:
+                x0, y0, x1, y1 = fare["sag_kutu"]
+                fare["sag_kutu"] = None
+                silgi.kutu_ekle(((x0 - ox) / gor_w * w, (y0 - oy) / gor_h * h,
+                                 (x1 - ox) / gor_w * w, (y1 - oy) / gor_h * h))
             # Açık avuç 1 sn tutulursa lekenin tamamı otomatik silinir
             if isinstance(el, MpEl) and el.mod == "avuc" and silgi_acik:
                 avuc_t0 = avuc_t0 or time.time()
