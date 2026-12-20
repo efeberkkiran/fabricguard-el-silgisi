@@ -175,6 +175,28 @@ class ElTakip:
         return np.array([xs[j] + x0, ys[j] + y0], np.float32)
 
 
+class FpsSayaci:
+    """Son 1 saniyedeki ekran ve kamera kare sayısı."""
+
+    def __init__(self):
+        self.ekran, self.kamera = [], []
+
+    def isaretle(self, liste):
+        t = time.time()
+        liste.append(t)
+        while liste and t - liste[0] > 1.0:
+            liste.pop(0)
+
+    def ciz(self, ekran):
+        metin = f"FPS  ekran {len(self.ekran)}  |  kamera {len(self.kamera)}"
+        (tw, th), _ = cv2.getTextSize(metin, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        x, y = ekran.shape[1] - tw - 14, th + 14  # sağ üst köşe
+        cv2.rectangle(ekran, (x - 6, y - th - 8), (x + tw + 6, y + 6), (0, 0, 0), -1)
+        renk = (80, 230, 80) if len(self.kamera) >= 20 else ((60, 200, 255) if len(self.kamera) >= 12 else (80, 80, 255))
+        cv2.putText(ekran, metin, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, renk, 1, cv2.LINE_AA)
+        return ekran
+
+
 class MpEl:
     """Ayrı ortamda çalışan el_takip_mp.py'den kare + parmak hareketi okur."""
 
@@ -702,6 +724,7 @@ def main():
     cv2.setMouseCallback(PENCERE, fare_olayi)
     on_plana = 0  # pencere açılınca birkaç kare boyunca öne getirilir ki tuşlar ona gitsin
     son_kare = None
+    fps = FpsSayaci()
     while True:
         canli = None
         if isinstance(el, MpEl):
@@ -709,11 +732,14 @@ def main():
             canli = el.guncelle()
             if canli is not None:
                 son_kare = canli
+            if canli is not None and canli is not onceki_kare:
+                fps.isaretle(fps.kamera)
             if canli is onceki_kare and not fare["basili"]:
                 time.sleep(0.004)  # yeni kamera karesi yoksa işlemciyi boşuna yorma
         elif kamera_var:
             ok, kare = kamera.read()
             if ok:
+                fps.isaretle(fps.kamera)
                 canli = cv2.flip(kare, 1)  # ayna görüntü
                 el.guncelle(canli)
                 son_kare = canli
@@ -742,7 +768,8 @@ def main():
             if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
                 silgi.kontrol()
 
-        cv2.imshow(PENCERE, ekran)
+        fps.isaretle(fps.ekran)
+        cv2.imshow(PENCERE, fps.ciz(ekran))
         if on_plana < 3:
             try:
                 cv2.setWindowProperty(PENCERE, cv2.WND_PROP_TOPMOST, 1 if on_plana < 2 else 0)
