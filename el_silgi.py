@@ -404,19 +404,10 @@ class Silgi:
         self.orijinal = kare
         self.kutular = lekeleri_bul(leke_modeli, kare)
         self.yolo_buldu = len(self.kutular) > 0
-        self.hazir = True  # YOLO leke bulmasa da fotoğraf açılır: lekeyi doku kopyalamayla kendin silebilirsin
+        self.hazir = self.yolo_buldu
         self.silinen = np.zeros(kare.shape[:2], np.uint8)
         self.onceki = None
         self.son_silme = 0.0
-        # Doku kopyalama (klon fırçası): kullanıcının seçtiği temiz kumaş, sürülen yere kopyalanır.
-        # YOLO'nun bulmadığı lekeler de böyle silinebilir.
-        self.klon_resim = kare.copy()
-        self.klon_maske = np.zeros(kare.shape[:2], np.uint8)
-        self.klon_kaynak = None   # seçilen temiz kumaş noktası
-        self.klon_doku = None     # bir kez kopyalanan temiz kumaş parçası
-        self.klon_kutu = None
-        self.klon_evre = "kaynak"  # kaynak -> bekle (parmak kalksın) -> hazir
-        self.klon_onceki = None
         self.sonuc_metni = None
         self.yaricap = max(18, int(0.035 * max(kare.shape[:2])))
         self.yaricap_taban = self.yaricap
@@ -446,58 +437,6 @@ class Silgi:
         kenar = cv2.morphologyEx(self.maske, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         self.kenar = kenar > 0
 
-    def klon_sifirla(self):
-        self.klon_kaynak = self.klon_doku = self.klon_kutu = self.klon_onceki = None
-        self.klon_evre = "kaynak"
-
-    def _klon_disk(self, p):
-        """Kopyalanan doku parçası, fırçanın değdiği yere döşenir (karo gibi tekrarlanarak)."""
-        h, w = self.orijinal.shape[:2]
-        r = self.yaricap
-        x0, y0, x1, y1 = max(0, p[0] - r), max(0, p[1] - r), min(w, p[0] + r + 1), min(h, p[1] + r + 1)
-        if x1 <= x0 or y1 <= y0:
-            return
-        yy, xx = np.mgrid[y0:y1, x0:x1]
-        disk = (xx - p[0]) ** 2 + (yy - p[1]) ** 2 <= r * r
-        ph, pw = self.klon_doku.shape[:2]
-        kaynak = self.klon_doku[(yy - self.klon_kaynak[1]) % ph, (xx - self.klon_kaynak[0]) % pw]
-        self.klon_resim[y0:y1, x0:x1][disk] = kaynak[disk]
-        self.klon_maske[y0:y1, x0:x1][disk] = 255
-
-    def klonla(self, nokta):
-        """Doku kopyalama fırçası. İlk dokunuşta oradaki temiz kumaş bir kez kopyalanır;
-        sonra fırça nereye sürülürse o doku oraya döşenir."""
-        if nokta is None:
-            self.klon_onceki = None
-            if self.klon_evre == "bekle":
-                self.klon_evre = "hazir"
-            return
-        p = (int(nokta[0]), int(nokta[1]))
-        if self.klon_evre == "kaynak":
-            h, w = self.orijinal.shape[:2]
-            k = int(np.clip(3 * self.yaricap, 40, min(h, w) // 3))
-            x0, y0 = int(np.clip(p[0] - k // 2, 0, w - k)), int(np.clip(p[1] - k // 2, 0, h - k))
-            self.klon_doku = self.orijinal[y0:y0 + k, x0:x0 + k].copy()
-            self.klon_kaynak = (x0, y0)
-            self.klon_kutu = (x0, y0, x0 + k, y0 + k)
-            self.klon_evre = "bekle"
-            return
-        if self.klon_evre == "bekle":
-            # Parmakları kapatmak gerekmez: kopyalanan bölgeden dışarı çıkınca sürme başlar
-            x0, y0, x1, y1 = self.klon_kutu
-            r = self.yaricap
-            if x0 - r <= p[0] <= x1 + r and y0 - r <= p[1] <= y1 + r:
-                return
-            self.klon_evre = "hazir"
-            self.klon_onceki = None
-        onceki = self.klon_onceki or p
-        adim = max(1, self.yaricap // 3)
-        n = max(1, int(np.hypot(p[0] - onceki[0], p[1] - onceki[1]) // adim))
-        for t in np.linspace(0, 1, n + 1):
-            self._klon_disk((int(onceki[0] + (p[0] - onceki[0]) * t), int(onceki[1] + (p[1] - onceki[1]) * t)))
-        self.klon_onceki = p
-        self.sonuc_metni = None
-
     def sil(self, nokta):
         """nokta: fotoğraf koordinatında (x, y) ya da None (silgi kalktı)."""
         if nokta is None:
@@ -518,7 +457,7 @@ class Silgi:
             self.son_silme = time.time()
 
     def _durum(self):
-        return cv2.countNonZero(self.silinen), cv2.countNonZero(self.klon_maske)
+        return cv2.countNonZero(self.silinen)
 
     def goruntu(self):
         """Silinmiş görüntü. Silinen alan değişmedikçe önbellekten gelir (her karede yeniden hesaplanmaz)."""
@@ -527,7 +466,7 @@ class Silgi:
         durum = self._durum()
         if getattr(self, "_onbellek", None) is not None and self._onbellek[0] == durum:
             return self._onbellek[1].copy()
-        if durum[0] == 0:
+        if durum == 0:
             sonuc = self.orijinal.copy()
         else:
             # Yalnız lekenin çevresindeki kutuda çalışılır; dışarıda temiz görüntü orijinalle aynıdır
@@ -539,15 +478,6 @@ class Silgi:
             a3 = cv2.merge([a, a, a])
             sonuc[y0:y1, x0:x1] = cv2.add(cv2.multiply(self.orijinal[y0:y1, x0:x1], cv2.bitwise_not(a3), scale=1 / 255),
                                           cv2.multiply(self.temiz[y0:y1, x0:x1], a3, scale=1 / 255))
-        if durum[1]:  # doku kopyalanan yerler, kenarları yumuşatılarak en üste konur
-            ys, xs = np.nonzero(self.klon_maske)
-            pad = 12
-            h, w = sonuc.shape[:2]
-            x0, y0, x1, y1 = max(0, xs.min() - pad), max(0, ys.min() - pad), min(w, xs.max() + pad), min(h, ys.max() + pad)
-            a = cv2.GaussianBlur(self.klon_maske[y0:y1, x0:x1], (9, 9), 0)
-            a3 = cv2.merge([a, a, a])
-            sonuc[y0:y1, x0:x1] = cv2.add(cv2.multiply(sonuc[y0:y1, x0:x1], cv2.bitwise_not(a3), scale=1 / 255),
-                                          cv2.multiply(self.klon_resim[y0:y1, x0:x1], a3, scale=1 / 255))
         self._onbellek = (durum, sonuc)
         return sonuc.copy()
 
@@ -557,8 +487,7 @@ class Silgi:
         durum = self._durum()
         if getattr(self, "_ilerleme", None) is None or self._ilerleme[0] != durum:
             x0, y0, x1, y1 = self.calisma_kutusu
-            silinmis = cv2.bitwise_or(self.silinen[y0:y1, x0:x1], self.klon_maske[y0:y1, x0:x1])
-            sayi = cv2.countNonZero(cv2.bitwise_and(silinmis, self.maske[y0:y1, x0:x1]))
+            sayi = cv2.countNonZero(cv2.bitwise_and(self.silinen[y0:y1, x0:x1], self.maske[y0:y1, x0:x1]))
             self._ilerleme = (durum, sayi / self.maske_alan)
         return self._ilerleme[1]
 
@@ -632,13 +561,9 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         _FOTO_ONBELLEK.update(anahtar=anahtar, foto=foto, s=olcek)
     foto, s = _FOTO_ONBELLEK["foto"].copy(), _FOTO_ONBELLEK["s"]
     H, W = foto.shape[:2]
-    klon = getattr(silgi, "arac", "silgi") == "klon"
-    if klon and silgi.klon_kaynak is not None:  # kopyalanan doku parçasının yeri
-        x0, y0, x1, y1 = [int(v * s) for v in silgi.klon_kutu]
-        cv2.rectangle(foto, (x0, y0), (x1, y1), (255, 200, 60), 2, cv2.LINE_AA)
     if el.uc is not None:
         c = (int(el.uc[0] * W), int(el.uc[1] * H))
-        renk = ((255, 200, 60) if klon else (80, 230, 80)) if aktif else (180, 180, 180)
+        renk = (80, 230, 80) if aktif else (180, 180, 180)
         cv2.circle(foto, c, max(6, int(silgi.yaricap * s)), renk, 3, cv2.LINE_AA)
         cv2.circle(foto, c, 4, renk, -1, cv2.LINE_AA)
     if canli is not None:  # köşede kamera yerine yalnız el iskeleti
@@ -655,10 +580,6 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     ox = (CW - W) // 2
     gor[UST:UST + H, ox:ox + W] = foto
     GORUNTU_KONUM["k"] = (ox, UST, W, H)
-    if klon and silgi.klon_kaynak is not None:  # kopyalanan doku, düğmenin yanında küçük önizleme
-        onizleme = cv2.resize(silgi.klon_doku, (40, 40), interpolation=cv2.INTER_AREA)
-        gor[99:139, 470:510] = onizleme
-        cv2.rectangle(gor, (469, 98), (510, 139), (255, 200, 60), 2)
     oran = silgi.ilerleme()
     cx0 = CW - 230
     cv2.rectangle(gor, (cx0, 108), (cx0 + 150, 132), (60, 60, 60), -1)
@@ -669,18 +590,12 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (işaret parmağı)"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
-    if klon:
-        durum = {"kaynak": "DOKU: temiz kumaşa dokun (kopyala)",
-                 "bekle": "Doku kopyalandı: lekenin üstüne götür",
-                 "hazir": "DOKU: lekenin üstüne sür"}[silgi.klon_evre]
     DUGMELER.clear()
     satirlar = [
         dugme_ciz(gor, "menu", "Menü (M)", 20, 100, 120),
         dugme_ciz(gor, "ac", "Aç (O)", 150, 100, 100),
-        dugme_ciz(gor, "arac", "Silgi (K)" if klon else "Doku kopyala (K)", 260, 100, 200,
-                  (40, 140, 200) if not klon else (60, 140, 60)),
         (f"{len(silgi.kutular)} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 12), (255, 255, 255), YAZI),
-        ("M menü · O aç · F örnek · K doku kopyala · R sıfırla · C kontrol · S kaydet · Q çıkış", (20, 44),
+        ("M menü · O aç · F örnek · R sıfırla · C kontrol · S kaydet · Q çıkış", (20, 44),
          (220, 220, 220), YAZI_KUCUK),
         (f"%{100 * oran:.0f}", (cx0 + 158, 103), (255, 255, 255), YAZI),
     ]
@@ -949,15 +864,7 @@ def main():
             h, w = silgi.orijinal.shape[:2]
             if isinstance(el, MpEl):  # parmak açıklığı silgi boyutunu belirler
                 silgi.yaricap = max(6, int(silgi.yaricap_taban * el.firca))
-            if not hasattr(silgi, "arac"):  # YOLO leke bulmadıysa doku kopyalamayla başla
-                silgi.arac = "silgi" if silgi.yolo_buldu else "klon"
-                if not silgi.yolo_buldu:
-                    silgi.sonuc_metni = ("YOLO leke bulmadı: gördüğün lekeyi doku kopyalamayla sil", (255, 200, 60))
-            nokta = (el.uc[0] * w, el.uc[1] * h) if aktif else None
-            if silgi.arac == "klon":
-                silgi.klonla(nokta)
-            else:
-                silgi.sil(nokta)
+            silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
             if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
                 silgi.kontrol()
@@ -998,16 +905,9 @@ def main():
         elif tus == ord("f") or tik == "ornek":
             ornek = ornek_fotograf(leke_modeli)
             mesaj, silgi = (None, ornek) if ornek is not None else ("Örnek bulunamadı", None)
-        elif silgi is not None and silgi.hazir and (tus == ord("k") or tik == "arac"):
-            silgi.arac = "silgi" if getattr(silgi, "arac", "silgi") == "klon" else "klon"
-            silgi.klon_sifirla()
-            silgi.sil(None)
         elif silgi is not None and silgi.hazir:
             if tus == ord("r"):
                 silgi.silinen[:] = 0
-                silgi.klon_maske[:] = 0
-                silgi.klon_resim = silgi.orijinal.copy()
-                silgi.klon_sifirla()
                 silgi.sonuc_metni = None
             elif tus == ord("c"):
                 silgi.kontrol()

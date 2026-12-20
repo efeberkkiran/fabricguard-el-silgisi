@@ -38,7 +38,6 @@ Açılışta bir menü gelir: **Fotoğraf aç**, **Örnek leke**, **Kameradan ç
 | O ya da **Fotoğraf aç** düğmesi | Bilgisayardan fotoğraf seç |
 | F | `ornekler/` klasöründen örnek lekeli fotoğraf |
 | C | YOLO ile kontrol et (leke %97 silinince kendiliğinden yapılır) |
-| K ya da **Doku kopyala** düğmesi | Doku fırçası: temiz kumaşa bir kez dokun, oradaki doku kopyalanır; sonra fırçayı lekenin üstüne sür, kopyalanan doku oraya döşenir. YOLO'nun bulmadığı, gözle gördüğün lekeler de böyle silinir |
 | R | Silmeyi sıfırla |
 | + / - | Silgi boyutu |
 | E | Silgiyi aç/kapat |
