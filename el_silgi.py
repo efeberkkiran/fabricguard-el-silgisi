@@ -531,7 +531,7 @@ def ekran_menu(el, mesaj=None):
     satirlar += [("Silerken:", (40, 350), (255, 255, 255), YAZI),
                  ("1 parmak: sadece işaret parmağı açık  →  imleç", (40, 388), (220, 220, 220), YAZI),
                  ("2 parmak: işaret + orta parmak açık  →  silgi", (40, 424), (90, 230, 120), YAZI),
-                 ("Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
+                 ("Tuşlar çalışmazsa önce bu pencereye bir kez tıkla · Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
     if mesaj:
         satirlar.append((mesaj, (40, 470), (255, 190, 60), YAZI))
     pen = W // 4
@@ -637,6 +637,7 @@ def main():
 
     cv2.namedWindow(PENCERE, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(PENCERE, fare_olayi)
+    on_plana = 0  # pencere açılınca birkaç kare boyunca öne getirilir ki tuşlar ona gitsin
     son_kare = None
     while True:
         canli = None
@@ -681,7 +682,15 @@ def main():
             ses.dur()
 
         cv2.imshow(PENCERE, ekran)
+        if on_plana < 3:
+            try:
+                cv2.setWindowProperty(PENCERE, cv2.WND_PROP_TOPMOST, 1 if on_plana < 2 else 0)
+            except cv2.error:
+                pass
+            on_plana += 1
         tus = cv2.waitKey(1) & 0xFF
+        if 65 <= tus <= 90:  # Caps Lock açıkken büyük harf de çalışsın
+            tus += 32
         if tus == ord("q") or (tus == 27 and silgi is None and not kamera_modu) \
                 or cv2.getWindowProperty(PENCERE, cv2.WND_PROP_VISIBLE) < 1:
             break
