@@ -348,7 +348,7 @@ def siki_maske(kare, kutu):
     1. Kutunun çevresindeki kumaşın rengi (LAB medyanı) bulunur; her pikselin bu renkten uzaklığı hesaplanır.
     2. Otsu eşiği ile kesin leke pikselleri, eşiğin %45'i ile soluk leke pikselleri seçilir.
     3. Histerezis: soluk pikseller yalnız kesin lekeye bağlıysa tutulur (kumaştaki tek tük gölgeler alınmaz).
-    4. Morfolojik açma/kapama ile gürültü temizlenir; kenara leke boyunun ~%3,5'i kadar pay bırakılır."""
+    4. Morfolojik açma/kapama ile gürültü temizlenir; kenara leke boyunun ~%6'sı kadar pay bırakılır."""
     h, w = kare.shape[:2]
     x0, y0, x1, y1 = [int(round(v)) for v in kutu]
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
@@ -377,7 +377,7 @@ def siki_maske(kare, kutu):
     maske = np.isin(etiket, tut[tut > 0]).astype(np.uint8) * 255
     maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
     # Lekenin yumuşak geçişli kenarı (koyu hale) da kalsın diye leke boyuyla orantılı küçük bir pay
-    d = max(3, int(0.035 * max(x1 - x0, y1 - y0)))
+    d = max(3, int(0.06 * max(x1 - x0, y1 - y0)))
     maske = cv2.dilate(maske, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
     tam[ay:by, ax:bx] = maske
     return tam
