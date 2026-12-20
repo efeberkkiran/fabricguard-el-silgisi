@@ -588,6 +588,10 @@ def ornek_fotograf(leke_modeli) -> "Silgi | None":
     if not ORNEK_KLASOR.is_dir():
         return None
     yollar = sorted(p for p in ORNEK_KLASOR.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    liste = ORNEK_KLASOR / "liste.txt"  # varsa yalnız buradaki örnekler, bu sırayla kullanılır
+    if liste.is_file():
+        adlar = [a.strip() for a in liste.read_text(encoding="utf-8").splitlines() if a.strip()]
+        yollar = [ORNEK_KLASOR / a for a in adlar if (ORNEK_KLASOR / a).is_file()]
     if (ORNEK_KLASOR / "labels").is_dir() or (ORNEK_KLASOR.parent.parent / "labels").is_dir():
         random.shuffle(yollar)  # büyük veri setinden rastgele
     else:  # seçilmiş örnekler sırayla gelir: her F'de bir sonraki
