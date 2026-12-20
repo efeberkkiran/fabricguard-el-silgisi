@@ -18,7 +18,9 @@
 **Hareketler**
 
 - ☝️ Sadece işaret parmağı açık → **imleç** (gezdirirsin, silmez)
-- ✌️ İşaret + orta parmak açık → **silgi**
+- ✌️ İşaret + orta parmak açık → **silgi**; iki parmağı ne kadar açarsan silgi o kadar büyür (0,5x – 2,2x)
+
+İmleç titremesi One Euro filtresiyle süzülür (el yavaşken sabit, hızlıyken gecikmesiz). Kamera 960×540 ve MJPG biçiminde açılır; sağ üstteki FPS sayacı ekran ve kamera kare hızını gösterir.
 
 El modeli kurulamazsa yedek yöntem devreye girer: poz YOLO'su (`yolo26n-pose`) bilek ve dirseği bulur, bileğin çevresindeki ten rengi (YCrCb) bölgeden parmak ucu çıkarılır; el kalkıkken silgi çalışır. Kamera yoksa fareyle silinebilir.
 

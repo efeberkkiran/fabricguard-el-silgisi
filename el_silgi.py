@@ -175,6 +175,36 @@ class ElTakip:
         return np.array([xs[j] + x0, ys[j] + y0], np.float32)
 
 
+class OneEuro:
+    """Titreşim süzgeci (One Euro filtresi): el yavaşken imleç sabit durur, hızlıyken gecikmeden izler."""
+
+    def __init__(self, min_kesim=1.2, beta=8.0, d_kesim=1.0):
+        self.min_kesim, self.beta, self.d_kesim = min_kesim, beta, d_kesim
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _alfa(kesim, dt):
+        tau = 1.0 / (2 * np.pi * kesim)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t=None):
+        t = time.time() if t is None else t
+        x = np.asarray(x, np.float64)
+        if self.x is None:
+            self.x, self.dx, self.t = x, np.zeros_like(x), t
+            return x
+        dt = max(1e-3, t - self.t)
+        dx = (x - self.x) / dt
+        self.dx = self.dx + self._alfa(self.d_kesim, dt) * (dx - self.dx)
+        kesim = self.min_kesim + self.beta * float(np.linalg.norm(self.dx))
+        self.x = self.x + self._alfa(kesim, dt) * (x - self.x)
+        self.t = t
+        return self.x
+
+    def sifirla(self):
+        self.x = None
+
+
 class FpsSayaci:
     """Son 1 saniyedeki ekran ve kamera kare sayısı."""
 
@@ -202,6 +232,8 @@ class MpEl:
 
     def __init__(self, python, kamera):
         self.uc, self.mod, self.kare, self.iskelet, self.el_noktalari = None, "yok", None, None, None
+        self.suzgec = OneEuro()
+        self.firca = 1.0  # parmak açıklığına göre silgi boyutu çarpanı
         self.kalkik = False
         self.calisiyor = True
         self.surec = subprocess.Popen([str(python), str(PROJE / "el_takip_mp.py"), str(kamera)],
@@ -238,14 +270,19 @@ class MpEl:
         self.kare = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         self.mod = bilgi["mod"]
         self.el_noktalari = bilgi.get("el")
-        if bilgi["x"] is None or self.mod == "yok":
-            self.uc = None if bilgi["x"] is None else self.uc
-            if bilgi["x"] is not None:
-                yeni = np.array([bilgi["x"], bilgi["y"]])
-                self.uc = yeni if self.uc is None else 0.5 * yeni + 0.5 * self.uc
+        if bilgi["x"] is None:
+            self.uc = None
+            self.suzgec.sifirla()
         else:
-            yeni = np.array([bilgi["x"], bilgi["y"]])
-            self.uc = yeni if self.uc is None else 0.5 * yeni + 0.5 * self.uc
+            self.uc = self.suzgec([bilgi["x"], bilgi["y"]])
+        n = self.el_noktalari
+        if self.mod == "silgi" and n:
+            # İşaret ve orta parmak uçlarının açıklığı, elin boyuna (bilek - orta parmak kökü) oranlanır
+            acik = np.hypot(n[8][0] - n[12][0], n[8][1] - n[12][1])
+            boy = np.hypot(n[0][0] - n[9][0], n[0][1] - n[9][1]) + 1e-6
+            oran = float(np.clip((acik / boy - 0.15) / 0.6, 0, 1))  # parmaklar bitişik 0, iyice açık 1
+            hedef = 0.5 + 1.7 * oran  # 0,5x - 2,2x
+            self.firca = 0.7 * self.firca + 0.3 * hedef
         self.kalkik = self.mod == "silgi"
         return self.kare
 
@@ -330,6 +367,7 @@ class Silgi:
         self.son_silme = 0.0
         self.sonuc_metni = None
         self.yaricap = max(18, int(0.035 * max(kare.shape[:2])))
+        self.yaricap_taban = self.yaricap
         if not self.hazir:
             return
         h, w = kare.shape[:2]
@@ -371,7 +409,7 @@ class Silgi:
             self.son_silme = time.time()
 
     def _durum(self):
-        return cv2.countNonZero(self.silinen), self.yaricap
+        return cv2.countNonZero(self.silinen)
 
     def goruntu(self):
         """Silinmiş görüntü. Silinen alan değişmedikçe önbellekten gelir (her karede yeniden hesaplanmaz)."""
@@ -380,7 +418,7 @@ class Silgi:
         durum = self._durum()
         if getattr(self, "_onbellek", None) is not None and self._onbellek[0] == durum:
             return self._onbellek[1].copy()
-        if durum[0] == 0:
+        if durum == 0:
             sonuc = self.orijinal.copy()
         else:
             # Yalnız lekenin çevresindeki kutuda çalışılır; dışarıda temiz görüntü orijinalle aynıdır
@@ -489,7 +527,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     if not silgi_acik:
         durum = "Silgi KAPALI (E)"
     elif isinstance(el, MpEl):
-        durum = {"silgi": "SİLGİ (2 parmak)", "imlec": "İmleç (işaret parmağı)"}.get(el.mod, "El bekleniyor")
+        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (işaret parmağı)"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
     DUGMELER.clear()
@@ -695,8 +733,8 @@ def main():
         el = ElTakip(poz_modeli)
         kamera = cv2.VideoCapture(s.kamera, cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else cv2.VideoCapture(s.kamera)
         kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 960)
+        kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 540)
         kamera.set(cv2.CAP_PROP_FPS, 30)
         kamera_var = kamera.isOpened()
     if not kamera_var:
@@ -763,6 +801,8 @@ def main():
                 fx, fy = fare["nokta"]
                 el.uc, aktif = np.array([(fx - ox) / gor_w, (fy - oy) / gor_h]), True
             h, w = silgi.orijinal.shape[:2]
+            if isinstance(el, MpEl):  # parmak açıklığı silgi boyutunu belirler
+                silgi.yaricap = max(6, int(silgi.yaricap_taban * el.firca))
             silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
             if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
@@ -813,8 +853,10 @@ def main():
             elif tus == ord("e"):
                 silgi_acik = not silgi_acik
             elif tus in (ord("+"), ord("=")):
+                silgi.yaricap_taban = int(silgi.yaricap_taban * 1.25)
                 silgi.yaricap = int(silgi.yaricap * 1.25)
             elif tus == ord("-"):
+                silgi.yaricap_taban = max(6, int(silgi.yaricap_taban / 1.25))
                 silgi.yaricap = max(6, int(silgi.yaricap / 1.25))
             elif tus == ord("s"):
                 KAYIT.mkdir(parents=True, exist_ok=True)
