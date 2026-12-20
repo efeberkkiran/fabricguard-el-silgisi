@@ -31,8 +31,12 @@ def acik(lm, parmak):
 
 def main():
     kamera = cv2.VideoCapture(KAMERA, cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else cv2.VideoCapture(KAMERA)
+    # MJPG: çoğu web kamerası 720p'de ancak bu biçimde 30 kare/sn verir (varsayılan biçimde ~10 kare/sn)
+    kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    kamera.set(cv2.CAP_PROP_FPS, 30)
+    kamera.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # eski kareler birikmesin, gecikme olmasın
     if not kamera.isOpened():
         sys.stderr.write("Kamera açılamadı\n")
         sys.exit(2)
@@ -45,7 +49,9 @@ def main():
                 continue
             kare = cv2.flip(kare, 1)  # ayna görüntü: elini sağa götürünce imleç de sağa gider
             h, w = kare.shape[:2]
-            sonuc = eller.process(cv2.cvtColor(kare, cv2.COLOR_BGR2RGB))
+            # El modeli küçültülmüş karede çalışır (noktalar 0-1 arası olduğu için sonuç değişmez, hız artar)
+            kucuk_el = cv2.resize(kare, (640, int(640 * h / w)), interpolation=cv2.INTER_AREA)
+            sonuc = eller.process(cv2.cvtColor(kucuk_el, cv2.COLOR_BGR2RGB))
             bilgi = {"mod": "yok", "x": None, "y": None, "w": w, "h": h, "el": None}
             if sonuc.multi_hand_landmarks:
                 el = sonuc.multi_hand_landmarks[0]
@@ -59,8 +65,8 @@ def main():
                 else:
                     bilgi.update(x=lm[8].x, y=lm[8].y)
                 bilgi["el"] = [[round(n.x, 4), round(n.y, 4)] for n in lm]
-            kucuk = cv2.resize(kare, (960, int(960 * h / w)))
-            jpeg = cv2.imencode(".jpg", kucuk, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+            kucuk = cv2.resize(kare, (960, int(960 * h / w)), interpolation=cv2.INTER_AREA)
+            jpeg = cv2.imencode(".jpg", kucuk, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
             veri = json.dumps(bilgi).encode()
             try:
                 out.write(struct.pack("<I", len(veri)) + veri + struct.pack("<I", len(jpeg)) + jpeg)

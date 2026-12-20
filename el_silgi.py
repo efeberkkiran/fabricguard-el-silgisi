@@ -323,6 +323,9 @@ class Silgi:
         temiz = temiz if temiz is not None else cv2.inpaint(kare, self.maske, 5, cv2.INPAINT_TELEA)
         self.temiz = doku_ekle(kare, temiz, self.maske)
         self.maske_alan = max(1, int((self.maske > 0).sum()))
+        ys, xs = np.nonzero(self.maske)
+        pay = 40 + self.yaricap
+        self.calisma_kutusu = (max(0, xs.min() - pay), max(0, ys.min() - pay), min(w, xs.max() + pay), min(h, ys.max() + pay))
         kenar = cv2.morphologyEx(self.maske, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         self.kenar = kenar > 0
 
@@ -345,18 +348,40 @@ class Silgi:
         if sonra > once:
             self.son_silme = time.time()
 
+    def _durum(self):
+        return cv2.countNonZero(self.silinen), self.yaricap
+
     def goruntu(self):
+        """Silinmiş görüntü. Silinen alan değişmedikçe önbellekten gelir (her karede yeniden hesaplanmaz)."""
         if not self.hazir:
             return self.orijinal.copy()
-        # Yumuşak silgi: silinen alanın kenarı bulanıklaştırılıp iki görüntü harmanlanır, sert daire izi kalmaz
-        k = 2 * max(3, self.yaricap // 2) + 1
-        a = cv2.GaussianBlur(self.silinen, (k, k), 0)
-        return (self.orijinal * (1 - a[..., None] / 255.0) + self.temiz * (a[..., None] / 255.0)).astype(np.uint8)
+        durum = self._durum()
+        if getattr(self, "_onbellek", None) is not None and self._onbellek[0] == durum:
+            return self._onbellek[1].copy()
+        if durum[0] == 0:
+            sonuc = self.orijinal.copy()
+        else:
+            # Yalnız lekenin çevresindeki kutuda çalışılır; dışarıda temiz görüntü orijinalle aynıdır
+            x0, y0, x1, y1 = self.calisma_kutusu
+            k = 2 * max(3, self.yaricap // 2) + 1
+            a = cv2.GaussianBlur(self.silinen[y0:y1, x0:x1], (k, k), 0)
+            # Yumuşak silgi: silinen alanın kenarı bulanık, iki görüntü harmanlanır; sert daire izi kalmaz
+            sonuc = self.orijinal.copy()
+            a3 = cv2.merge([a, a, a])
+            sonuc[y0:y1, x0:x1] = cv2.add(cv2.multiply(self.orijinal[y0:y1, x0:x1], cv2.bitwise_not(a3), scale=1 / 255),
+                                          cv2.multiply(self.temiz[y0:y1, x0:x1], a3, scale=1 / 255))
+        self._onbellek = (durum, sonuc)
+        return sonuc.copy()
 
     def ilerleme(self):
         if not self.hazir:
             return 0.0
-        return float(((self.silinen > 0) & (self.maske > 0)).sum()) / self.maske_alan
+        durum = self._durum()
+        if getattr(self, "_ilerleme", None) is None or self._ilerleme[0] != durum:
+            x0, y0, x1, y1 = self.calisma_kutusu
+            sayi = cv2.countNonZero(cv2.bitwise_and(self.silinen[y0:y1, x0:x1], self.maske[y0:y1, x0:x1]))
+            self._ilerleme = (durum, sayi / self.maske_alan)
+        return self._ilerleme[1]
 
     def kontrol(self):
         sonra = lekeleri_bul(self.model, self.goruntu())
@@ -408,8 +433,10 @@ def olcekle(kare, yuk=None):
 
 def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     resim = silgi.goruntu()
-    if silgi.hazir:
-        resim[silgi.kenar & (silgi.silinen == 0)] = (60, 220, 255)  # silinmemiş leke sınırı
+    if silgi.hazir:  # silinmemiş leke sınırı (yalnız leke çevresindeki kutuda)
+        x0, y0, x1, y1 = silgi.calisma_kutusu
+        kutu = resim[y0:y1, x0:x1]
+        kutu[silgi.kenar[y0:y1, x0:x1] & (silgi.silinen[y0:y1, x0:x1] == 0)] = (60, 220, 255)
     for k in silgi.kutular:
         cv2.rectangle(resim, (int(k[0]), int(k[1])), (int(k[2]), int(k[3])), (0, 170, 255), 2)
     foto, s = olcekle(resim, EKRAN_YUK - UST)
@@ -645,8 +672,10 @@ def main():
         poz_modeli = YOLO(str(POZ_MODELI) if POZ_MODELI.is_file() else "yolo26n-pose.pt")
         el = ElTakip(poz_modeli)
         kamera = cv2.VideoCapture(s.kamera, cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else cv2.VideoCapture(s.kamera)
+        kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        kamera.set(cv2.CAP_PROP_FPS, 30)
         kamera_var = kamera.isOpened()
     if not kamera_var:
         print("Kamera açılamadı. Fotoğrafla açıp el yerine fareyle silebilirsin.")
@@ -676,9 +705,12 @@ def main():
     while True:
         canli = None
         if isinstance(el, MpEl):
+            onceki_kare = el.kare
             canli = el.guncelle()
             if canli is not None:
                 son_kare = canli
+            if canli is onceki_kare and not fare["basili"]:
+                time.sleep(0.004)  # yeni kamera karesi yoksa işlemciyi boşuna yorma
         elif kamera_var:
             ok, kare = kamera.read()
             if ok:
