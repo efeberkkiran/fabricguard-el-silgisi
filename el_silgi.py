@@ -967,7 +967,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     if not silgi_acik:
         durum = "Silgi KAPALI (E)"
     elif isinstance(el, MpEl):
-        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (1,5 sn tut: leke ekle)",
+        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (başparmağı da aç: leke ekle)", "ekle": "LEKE EKLE (başparmak + işaret)",
                  "avuc": "Avucunu açık tut: otomatik silme"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
@@ -1087,7 +1087,7 @@ def ekran_menu(el, mesaj=None):
                  ("1 parmak: sadece işaret parmağı açık  →  imleç", (40, 388), (220, 220, 220), YAZI),
                  ("2 parmak: işaret + orta parmak açık  →  silgi", (40, 424), (90, 230, 120), YAZI),
                  ("Açık avuç (4 parmak) 1 sn tut  →  lekenin tamamı otomatik silinir", (40, 460), (0, 230, 255), YAZI),
-                 ("İşaret parmağını lekede 1,5 sn tut  →  YOLO'nun bulmadığı lekeyi ekle (Z: geri al)", (40, 496), (255, 220, 80), YAZI),
+                 ("Başparmak + işaret parmağı (L)  →  parmağın ucundaki lekeyi ekle (Z: geri al)", (40, 496), (255, 220, 80), YAZI),
                  ("Tuşlar çalışmazsa önce bu pencereye bir kez tıkla · Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
     if mesaj:
         satirlar.append((mesaj, (40, 536), (255, 190, 60), YAZI))
@@ -1265,15 +1265,12 @@ def main():
             if fare.get("cerceve"):  # çizilmekte olan çerçeve
                 (ax, ay), (bx, by) = fare["cerceve"]
                 cv2.rectangle(ekran, (ax, ay), (bx, by), (255, 220, 80), 2, cv2.LINE_AA)
-            # İşaret parmağı bir yerde 1 sn sabit tutulursa: oradaki (YOLO'nun kaçırdığı) leke eklenir
-            if isinstance(el, MpEl) and el.mod == "imlec" and el.uc is not None:
-                if bekleme["yer"] is None or np.hypot(*(el.uc - bekleme["yer"])) > 0.012:
+            # Başparmak + işaret parmağı (L şekli): işaret parmağının ucundaki (YOLO'nun kaçırdığı) leke eklenir.
+            # Titremeyle yanlış tetiklenmesin diye hareket 0,3 sn sürmeli; tekrar eklemek için el bir kez başka harekete geçmeli.
+            if isinstance(el, MpEl) and el.mod == "ekle" and el.uc is not None:
+                if bekleme["yer"] is None:
                     bekleme.update(yer=el.uc.copy(), t0=time.time(), kullanildi=False)
-                # Zaten leke olan yerde ya da işaret yeni gelmişken saymaz; 1,5 sn sabit tutmak gerekir
-                py_ = int(np.clip(el.uc[1], 0, 1) * (h - 1))
-                px_ = int(np.clip(el.uc[0], 0, 1) * (w - 1))
-                lekede = silgi.maske[py_, px_] > 0
-                el.isaret_oran = 0.0 if (bekleme["kullanildi"] or lekede) else min(1.0, (time.time() - bekleme["t0"]) / 1.5)
+                el.isaret_oran = 0.0 if bekleme["kullanildi"] else min(1.0, (time.time() - bekleme["t0"]) / 0.3)
                 if el.isaret_oran >= 1.0 and not bekleme["kullanildi"]:
                     bekleme["kullanildi"] = True
                     silgi.leke_ekle((el.uc[0] * w, el.uc[1] * h))
