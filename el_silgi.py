@@ -239,48 +239,6 @@ def mp_python():
     return Path(aday) if Path(aday).is_file() else None
 
 
-class SilmeSesi:
-    """Silgi lekenin üstünde gezerken çalan hafif sürtünme sesi (Windows: winsound, döngüde)."""
-
-    def __init__(self):
-        self.caliyor = False
-        self.yol = None
-        try:
-            import winsound
-            self.winsound = winsound
-        except ImportError:
-            self.winsound = None
-            return
-        import wave
-        oran, sure = 22050, 0.6
-        n = int(oran * sure)
-        rng = np.random.default_rng(1)
-        gurultu = rng.normal(0, 1, n)
-        # Pembe-kahverengi gürültü: art arda toplama + yumuşatma; ileri-geri ovma ritmi için genlik dalgası
-        gurultu = np.convolve(gurultu, np.ones(12) / 12, mode="same")
-        zarf = 0.55 + 0.45 * np.abs(np.sin(np.linspace(0, 3 * np.pi, n)))
-        ses = gurultu / (np.abs(gurultu).max() + 1e-9) * zarf * 0.35
-        ses[:300] *= np.linspace(0, 1, 300)
-        ses[-300:] *= np.linspace(1, 0, 300)
-        KAYIT.mkdir(parents=True, exist_ok=True)
-        self.yol = str(KAYIT.parent / "silme_sesi.wav")
-        with wave.open(self.yol, "wb") as f:
-            f.setnchannels(1)
-            f.setsampwidth(2)
-            f.setframerate(oran)
-            f.writeframes((ses * 32767).astype("<i2").tobytes())
-
-    def basla(self):
-        if self.winsound and not self.caliyor:
-            self.winsound.PlaySound(self.yol, self.winsound.SND_FILENAME | self.winsound.SND_ASYNC | self.winsound.SND_LOOP)
-            self.caliyor = True
-
-    def dur(self):
-        if self.winsound and self.caliyor:
-            self.winsound.PlaySound(None, 0)
-            self.caliyor = False
-
-
 # ------------------------------------------------------------------ silgi
 
 class Silgi:
@@ -457,6 +415,7 @@ def gercek_leke_mi(yol, kutular, kare_boyut):
     return False
 
 
+ORNEK_SIRA = {"i": 0}
 DUGMELER = {}  # ekrandaki tıklanabilir düğmeler: ad -> (x0, y0, x1, y1)
 KAMERA_CERCEVE = 0.55  # kamera modunda yalnız ortadaki bu boyda kare (kumaş çerçevesi) gösterilir ve çekilir
 
@@ -561,8 +520,13 @@ def ekran_kamera(canli, mesaj=None):
 def ornek_fotograf(leke_modeli) -> "Silgi | None":
     if not ORNEK_KLASOR.is_dir():
         return None
-    yollar = [p for p in ORNEK_KLASOR.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}]
-    random.shuffle(yollar)
+    yollar = sorted(p for p in ORNEK_KLASOR.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    if (ORNEK_KLASOR / "labels").is_dir() or (ORNEK_KLASOR.parent.parent / "labels").is_dir():
+        random.shuffle(yollar)  # büyük veri setinden rastgele
+    else:  # seçilmiş örnekler sırayla gelir: her F'de bir sonraki
+        bas = ORNEK_SIRA["i"] % max(1, len(yollar))
+        yollar = yollar[bas:] + yollar[:bas]
+        ORNEK_SIRA["i"] += 1
     for yol in yollar[:80]:
         kare = cv2.imdecode(np.fromfile(str(yol), np.uint8), cv2.IMREAD_COLOR)
         if kare is None:
@@ -623,7 +587,6 @@ def main():
     silgi_acik = True
     fare = {"nokta": None, "basili": False, "tik": None}
     kamera_modu = False
-    ses = SilmeSesi()
 
     def fare_olayi(olay, x, y, bayrak, _):
         for ad, k in list(DUGMELER.items()):
@@ -674,12 +637,7 @@ def main():
             silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
             if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
-                ses.dur()
                 silgi.kontrol()
-        if silgi is not None and silgi.hazir and time.time() - silgi.son_silme < 0.25:
-            ses.basla()  # yalnız leke gerçekten silinirken ses
-        else:
-            ses.dur()
 
         cv2.imshow(PENCERE, ekran)
         if on_plana < 3:
@@ -734,7 +692,6 @@ def main():
                 cv2.imencode(".jpg", np.hstack([silgi.orijinal, silgi.goruntu()]))[1].tofile(str(yol))
                 cv2.imencode(".jpg", ekran)[1].tofile(str(KAYIT / f"ekran_{time.strftime('%H%M%S')}.jpg"))
                 silgi.sonuc_metni = (f"Kaydedildi: sonuclar/el_silgisi/{yol.name}", (255, 255, 255))
-    ses.dur()
     if isinstance(el, MpEl):
         el.kapat()
     if kamera is not None:

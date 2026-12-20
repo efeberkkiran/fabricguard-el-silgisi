@@ -27,7 +27,7 @@ El modeli kurulamazsa yedek yöntem devreye girer: poz YOLO'su (`yolo26n-pose`) 
 `EL_SILGI.bat` dosyasına çift tıkla. İlk açılışta gerekli ortamlar kurulur (YOLO için `.venv`, el modeli için `.venv_el`); sonraki açılışlar hızlıdır.
 Masaüstüne simgeli bir kısayol için bir kez `KISAYOL_OLUSTUR.bat` çalıştır; sonra uygulama masaüstündeki **FabricGuard El Silgisi** simgesinden açılır.
 
-Açılışta bir menü gelir: **Fotoğraf aç**, **Örnek leke**, **Kameradan çek**. Silgi lekenin üstünden geçerken silme sesi çalar.
+Açılışta bir menü gelir: **Fotoğraf aç**, **Örnek leke**, **Kameradan çek**.
 
 | Tuş | İşlev |
 |---|---|
@@ -66,7 +66,7 @@ Silinmiş görüntü bir **önizlemedir**; kıyafetin temizlendikten sonra nası
 | `leke_kaldir.py` | Piksel tabanlı leke maskesi ve silme (doku kopyalama, Telea) |
 | `models/defect_detector_yolo26n.pt` | FabricGuard leke/yırtık modeli (YOLO26n, 960 px) |
 | `models/yolo26n-pose.pt` | Yedek el takibi için poz modeli (Ultralytics) |
-| `ornekler/` | Örnek lekeli kumaş fotoğrafları (FabricGuard v8 doğrulama verisinden, CC BY 4.0 kaynaklı) |
+| `ornekler/` | Seçilmiş 6 örnek lekeli kumaş fotoğrafı (FabricGuard v8 doğrulama verisinden; tam silindiğinde YOLO temiz diyor ve iz kalmıyor). F her basışta sıradakini getirir |
 
 ## İlgili proje
 
