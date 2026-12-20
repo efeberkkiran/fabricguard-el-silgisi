@@ -241,6 +241,62 @@ def mp_python():
 
 # ------------------------------------------------------------------ silgi
 
+def doku_ekle(orijinal, temiz, maske):
+    """Telea'nın düz/bulanık bıraktığı yamaya kumaşın ince dokusunu geri ekler.
+
+    Yüksek frekanslı doku (görüntü - Gauss bulanığı), lekenin hemen yanındaki temiz kumaştan kaydırılarak
+    alınır ve yalnız yamanın dokusuz kaldığı oranda eklenir; doku kopyalamayla dolan yerlere dokunulmaz.
+    Maskenin kenarı da yumuşatılır."""
+    m = (maske > 0).astype(np.uint8)
+    if not m.any():
+        return temiz
+    h, w = m.shape
+    ys, xs = np.nonzero(m)
+    x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+    bw, bh = x1 - x0, y1 - y0
+    o = orijinal.astype(np.float32)
+    t = temiz.astype(np.float32)
+    yuksek = o - cv2.GaussianBlur(o, (0, 0), 2.0)
+    engel = cv2.dilate(m, np.ones((15, 15), np.uint8))
+    # Aday kaydırmalardan, yamanın çevresine renk/aydınlık olarak en çok benzeyen temiz bölge seçilir
+    # (yaka, dikiş gibi belirgin kenarlar taşınmasın)
+    ob, tb = cv2.GaussianBlur(o, (0, 0), 4), cv2.GaussianBlur(t, (0, 0), 4)
+    mk = m[y0:y1, x0:x1] > 0
+    kaydirma, en_iyi = None, 1e9
+    for dx, dy in ((bw + 8, 0), (-bw - 8, 0), (0, bh + 8), (0, -bh - 8), (bw + 8, bh + 8), (-bw - 8, -bh - 8),
+                   (bw + 8, -bh - 8), (-bw - 8, bh + 8)):
+        if 0 <= x0 + dx and x1 + dx <= w and 0 <= y0 + dy and y1 + dy <= h:
+            if engel[y0 + dy:y1 + dy, x0 + dx:x1 + dx][mk].any():
+                continue
+            fark = float(np.abs(ob[y0 + dy:y1 + dy, x0 + dx:x1 + dx][mk] - tb[y0:y1, x0:x1][mk]).mean())
+            kenar = float(np.abs(yuksek[y0 + dy:y1 + dy, x0 + dx:x1 + dx][mk]).mean())
+            puan = fark + 0.5 * kenar
+            if puan < en_iyi:
+                kaydirma, en_iyi = (dx, dy), puan
+    if kaydirma is not None and en_iyi > 25:  # benzer temiz bölge yoksa doku eklenmez
+        kaydirma = None
+    sonuc = t.copy()
+    enerji = lambda x: cv2.GaussianBlur(np.abs(x).mean(axis=2), (0, 0), 4)
+    e_yama = enerji((t - cv2.GaussianBlur(t, (0, 0), 2.0))[y0:y1, x0:x1])
+    halka = (cv2.dilate(m, np.ones((31, 31), np.uint8)) > 0) & (m == 0)
+    e_ref = float(np.median(np.abs(yuksek[halka]).mean(axis=1))) + 1e-3 if halka.any() else 1.0
+    # Yamanın dokusu çevredekinden ne kadar azsa (Telea dolgusu) o kadar işlem yapılır; doku kopyalanan yere dokunulmaz
+    agirlik = np.clip(1 - e_yama / e_ref, 0, 1)[..., None] * m[y0:y1, x0:x1, None]
+    # Telea'nın çizgi/çarpı izlerini düzleştir
+    duz = cv2.GaussianBlur(t, (0, 0), max(3.0, min(bw, bh) / 10))[y0:y1, x0:x1]
+    sonuc[y0:y1, x0:x1] = t[y0:y1, x0:x1] * (1 - agirlik) + duz * agirlik
+    if kaydirma is not None:
+        dx, dy = kaydirma
+        bolge = yuksek[y0 + dy:y1 + dy, x0 + dx:x1 + dx]
+        sinir = 3 * float(np.median(np.abs(bolge))) + 1.0
+        bolge = np.clip(bolge, -sinir, sinir)  # tek tük güçlü kenarlar yamaya taşınmasın
+        sonuc[y0:y1, x0:x1] += agirlik * bolge
+    # Maske kenarını yumuşat
+    yumusak = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 3)[..., None]
+    sonuc = o * (1 - yumusak) + sonuc * yumusak
+    return np.clip(sonuc, 0, 255).astype(np.uint8)
+
+
 class Silgi:
     def __init__(self, leke_modeli, kare):
         self.model = leke_modeli
@@ -264,7 +320,8 @@ class Silgi:
         for k in genis:
             self.maske |= leke_maskesi(kare, k)
         temiz, _, _ = kaldir(kare, genis, "otomatik", np.random.default_rng(0))
-        self.temiz = temiz if temiz is not None else cv2.inpaint(kare, self.maske, 5, cv2.INPAINT_TELEA)
+        temiz = temiz if temiz is not None else cv2.inpaint(kare, self.maske, 5, cv2.INPAINT_TELEA)
+        self.temiz = doku_ekle(kare, temiz, self.maske)
         self.maske_alan = max(1, int((self.maske > 0).sum()))
         kenar = cv2.morphologyEx(self.maske, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         self.kenar = kenar > 0
@@ -291,10 +348,10 @@ class Silgi:
     def goruntu(self):
         if not self.hazir:
             return self.orijinal.copy()
-        silindi = (self.silinen > 0) & (self.maske > 0)
-        out = self.orijinal.copy()
-        out[silindi] = self.temiz[silindi]
-        return out
+        # Yumuşak silgi: silinen alanın kenarı bulanıklaştırılıp iki görüntü harmanlanır, sert daire izi kalmaz
+        k = 2 * max(3, self.yaricap // 2) + 1
+        a = cv2.GaussianBlur(self.silinen, (k, k), 0)
+        return (self.orijinal * (1 - a[..., None] / 255.0) + self.temiz * (a[..., None] / 255.0)).astype(np.uint8)
 
     def ilerleme(self):
         if not self.hazir:
