@@ -13,8 +13,8 @@
      leke parça parça silinir.
   6. Bitince leke YOLO'su son görüntüye tekrar bakar: "Leke kalmadı" ya da "Hâlâ leke var".
 
-Tuşlar:  BOŞLUK  kameradan fotoğraf çek     O  bilgisayardan fotoğraf aç (ya da "Fotoğraf aç" düğmesi)
-         F  veri setinden örnek lekeli fotoğraf
+Açılış menüsü: Fotoğraf aç (O) · Örnek leke (F) · Kameradan çek (BOŞLUK; yalnız ortadaki kumaş çerçevesi
+gösterilir, BOŞLUK ile çekilir) · M / ESC menüye dön
          R  silmeyi sıfırla   C  YOLO ile kontrol et   E  silgiyi aç/kapat
          + / -  silgi boyutu   S  görüntüyü kaydet   Q / ESC  çıkış
 
@@ -239,6 +239,48 @@ def mp_python():
     return Path(aday) if Path(aday).is_file() else None
 
 
+class SilmeSesi:
+    """Silgi lekenin üstünde gezerken çalan hafif sürtünme sesi (Windows: winsound, döngüde)."""
+
+    def __init__(self):
+        self.caliyor = False
+        self.yol = None
+        try:
+            import winsound
+            self.winsound = winsound
+        except ImportError:
+            self.winsound = None
+            return
+        import wave
+        oran, sure = 22050, 0.6
+        n = int(oran * sure)
+        rng = np.random.default_rng(1)
+        gurultu = rng.normal(0, 1, n)
+        # Pembe-kahverengi gürültü: art arda toplama + yumuşatma; ileri-geri ovma ritmi için genlik dalgası
+        gurultu = np.convolve(gurultu, np.ones(12) / 12, mode="same")
+        zarf = 0.55 + 0.45 * np.abs(np.sin(np.linspace(0, 3 * np.pi, n)))
+        ses = gurultu / (np.abs(gurultu).max() + 1e-9) * zarf * 0.35
+        ses[:300] *= np.linspace(0, 1, 300)
+        ses[-300:] *= np.linspace(1, 0, 300)
+        KAYIT.mkdir(parents=True, exist_ok=True)
+        self.yol = str(KAYIT.parent / "silme_sesi.wav")
+        with wave.open(self.yol, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(oran)
+            f.writeframes((ses * 32767).astype("<i2").tobytes())
+
+    def basla(self):
+        if self.winsound and not self.caliyor:
+            self.winsound.PlaySound(self.yol, self.winsound.SND_FILENAME | self.winsound.SND_ASYNC | self.winsound.SND_LOOP)
+            self.caliyor = True
+
+    def dur(self):
+        if self.winsound and self.caliyor:
+            self.winsound.PlaySound(None, 0)
+            self.caliyor = False
+
+
 # ------------------------------------------------------------------ silgi
 
 class Silgi:
@@ -249,6 +291,7 @@ class Silgi:
         self.hazir = len(self.kutular) > 0
         self.silinen = np.zeros(kare.shape[:2], np.uint8)
         self.onceki = None
+        self.son_silme = 0.0
         self.sonuc_metni = None
         self.yaricap = max(18, int(0.035 * max(kare.shape[:2])))
         if not self.hazir:
@@ -274,11 +317,18 @@ class Silgi:
             self.onceki = None
             return
         p = tuple(int(v) for v in nokta)
+        h, w = self.silinen.shape[:2]
+        r = self.yaricap
+        x0, y0, x1, y1 = max(0, p[0] - 3 * r), max(0, p[1] - 3 * r), min(w, p[0] + 3 * r), min(h, p[1] + 3 * r)
+        once = int(((self.silinen[y0:y1, x0:x1] > 0) & (self.maske[y0:y1, x0:x1] > 0)).sum()) if x1 > x0 and y1 > y0 else 0
         if self.onceki is not None:
             cv2.line(self.silinen, self.onceki, p, 255, 2 * self.yaricap)
         cv2.circle(self.silinen, p, self.yaricap, 255, -1)
         self.onceki = p
         self.sonuc_metni = None
+        sonra = int(((self.silinen[y0:y1, x0:x1] > 0) & (self.maske[y0:y1, x0:x1] > 0)).sum()) if x1 > x0 and y1 > y0 else 0
+        if sonra > once:
+            self.son_silme = time.time()
 
     def goruntu(self):
         if not self.hazir:
@@ -305,24 +355,6 @@ class Silgi:
 
 EL_BAGLARI = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11),
               (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20))
-def yuz_gizle(kare, el):
-    """Yedek yöntemde (MediaPipe yoksa) poz YOLO'sunun burun/göz/kulak noktalarından yüzü pikselleştirir."""
-    if getattr(el, "iskelet", None) is None:
-        return kare
-    xy, g = el.iskelet
-    bas = np.array([xy[k] for k in range(5) if g[k] > 0.3])
-    if len(bas) < 2:
-        return kare
-    h, w = kare.shape[:2]
-    gen = max(float(np.ptp(bas[:, 0])), 40.0)
-    x0, x1 = int(max(0, bas[:, 0].min() - 0.8 * gen)), int(min(w, bas[:, 0].max() + 0.8 * gen))
-    y0, y1 = int(max(0, bas[:, 1].min() - 1.6 * gen)), int(min(h, bas[:, 1].max() + 1.4 * gen))
-    if x1 - x0 > 4 and y1 - y0 > 4:
-        p = cv2.resize(kare[y0:y1, x0:x1], (8, 8), interpolation=cv2.INTER_AREA)
-        kare[y0:y1, x0:x1] = cv2.resize(p, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-    return kare
-
-
 def el_cizimi(el, en, boy):
     """Köşe penceresi: kamera görüntüsü yerine koyu zemin üstünde yalnız el/kol hareketi."""
     tuval = np.full((boy, en, 3), 35, np.uint8)
@@ -385,11 +417,12 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         durum = {"silgi": "SİLGİ (2 parmak)", "imlec": "İmleç (işaret parmağı)"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
-    dugme = dugme_ciz(gor)
+    DUGMELER.clear()
     satirlar = [
-        dugme,
+        dugme_ciz(gor, "menu", "Menü (M)", 20, 104, 140),
+        dugme_ciz(gor, "ac", "Fotoğraf aç (O)", 170, 104, 200),
         (f"{len(silgi.kutular)} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 14), (255, 255, 255), YAZI),
-        ("BOŞLUK foto · O aç · F örnek · R sıfırla · C kontrol · S kaydet · Q çıkış",
+        ("M menü · O aç · F örnek · R sıfırla · C kontrol · S kaydet · Q çıkış",
          (20, 46), (220, 220, 220), YAZI_KUCUK),
         (f"%{100 * oran:.0f}", (330, H - 46), (255, 255, 255), YAZI),
     ]
@@ -399,17 +432,6 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
                          (20, 74), (255, 200, 80), YAZI_KUCUK))
     if silgi.sonuc_metni:
         satirlar.append((silgi.sonuc_metni[0], (20, H // 2 - 20), silgi.sonuc_metni[1], YAZI_BUYUK))
-    return yaz(gor, satirlar)
-
-
-def ekran_cek(canli, mesaj=None):
-    gor, _ = olcekle(canli)
-    dugme = dugme_ciz(gor)
-    satirlar = [("Lekeli kıyafeti kameraya tut ve BOŞLUK'a bas", (20, 14), (255, 255, 255), YAZI),
-                ("O: bilgisayardan fotoğraf aç · F: veri setinden örnek · Q: çıkış", (20, 46), (220, 220, 220), YAZI_KUCUK),
-                dugme]
-    if mesaj:
-        satirlar.append((mesaj, (20, 150), (255, 190, 60), YAZI))
     return yaz(gor, satirlar)
 
 
@@ -435,7 +457,8 @@ def gercek_leke_mi(yol, kutular, kare_boyut):
     return False
 
 
-DUGME = {"kutu": None}  # ekrandaki "Fotoğraf aç" düğmesi (x0, y0, x1, y1)
+DUGMELER = {}  # ekrandaki tıklanabilir düğmeler: ad -> (x0, y0, x1, y1)
+KAMERA_CERCEVE = 0.55  # kamera modunda yalnız ortadaki bu boyda kare (kumaş çerçevesi) gösterilir ve çekilir
 
 
 def dosya_sec():
@@ -467,13 +490,72 @@ def fotograf_ac(leke_modeli, yol):
     return Silgi(leke_modeli, kare), None
 
 
-def dugme_ciz(gor):
-    H, W = gor.shape[:2]
-    x0, y0, x1, y1 = 20, 104, 212, 142
-    cv2.rectangle(gor, (x0, y0), (x1, y1), (60, 60, 200), -1)
+def dugme_ciz(gor, ad, metin, x0, y0, en=200, renk=(60, 60, 200)):
+    x1, y1 = x0 + en, y0 + 38
+    cv2.rectangle(gor, (x0, y0), (x1, y1), renk, -1)
     cv2.rectangle(gor, (x0, y0), (x1, y1), (255, 255, 255), 2)
-    DUGME["kutu"] = (x0, y0, x1, y1)
-    return ("Fotoğraf aç (O)", (x0 + 14, y0 + 6), (255, 255, 255), YAZI)
+    DUGMELER[ad] = (x0, y0, x1, y1)
+    return (metin, (x0 + 12, y0 + 6), (255, 255, 255), YAZI)
+
+
+def merkez_kirp(kare):
+    """Kamera karesinin ortasındaki kumaş çerçevesi (kare biçimli)."""
+    h, w = kare.shape[:2]
+    k = int(min(h, w) * KAMERA_CERCEVE)
+    x0, y0 = (w - k) // 2, (h - k) // 2
+    return kare[y0:y0 + k, x0:x0 + k]
+
+
+def ekran_menu(el, mesaj=None):
+    """Açılış ekranı: kamera görüntüsü yok; seçenekler ve el iskeleti."""
+    W, H = EKRAN_GEN, EKRAN_YUK
+    gor = np.zeros((H, W, 3), np.uint8)
+    gor[:] = (38, 32, 28)
+    cv2.rectangle(gor, (0, 0), (W, 120), (70, 50, 40), -1)
+    DUGMELER.clear()
+    kartlar = [("ac", "Fotoğraf aç", "O", "Bilgisayardan fotoğraf seç"),
+               ("ornek", "Örnek leke", "F", "Hazır lekeli kumaş"),
+               ("kamera", "Kameradan çek", "BOŞLUK", "Kumaşı çerçeveye tut, çek")]
+    satirlar = [("FabricGuard El Silgisi", (40, 22), (255, 255, 255), YAZI_BUYUK),
+                ("YOLO lekeyi bulur · piksel işleme maskeler · sen parmağınla silersin · YOLO doğrular",
+                 (42, 74), (220, 220, 220), YAZI_KUCUK)]
+    kx, ky, ken, kyu = 40, 160, (W - 120) // 3, 150
+    for i, (ad, baslik, tus, aciklama) in enumerate(kartlar):
+        x0 = kx + i * (ken + 20)
+        cv2.rectangle(gor, (x0, ky), (x0 + ken, ky + kyu), (70, 60, 52), -1)
+        cv2.rectangle(gor, (x0, ky), (x0 + ken, ky + kyu), (120, 200, 255), 2)
+        DUGMELER[ad] = (x0, ky, x0 + ken, ky + kyu)
+        satirlar += [(baslik, (x0 + 18, ky + 18), (255, 255, 255), YAZI_BUYUK),
+                     (f"Tuş: {tus}", (x0 + 18, ky + 68), (120, 200, 255), YAZI),
+                     (aciklama, (x0 + 18, ky + 104), (210, 210, 210), YAZI_KUCUK)]
+    satirlar += [("Silerken:", (40, 350), (255, 255, 255), YAZI),
+                 ("1 parmak: sadece işaret parmağı açık  →  imleç", (40, 388), (220, 220, 220), YAZI),
+                 ("2 parmak: işaret + orta parmak açık  →  silgi", (40, 424), (90, 230, 120), YAZI),
+                 ("Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
+    if mesaj:
+        satirlar.append((mesaj, (40, 470), (255, 190, 60), YAZI))
+    pen = W // 4
+    kucuk = el_cizimi(el, pen, int(pen * 9 / 16))
+    kh, kw = kucuk.shape[:2]
+    gor[H - kh - 20:H - 20, W - kw - 20:W - 20] = kucuk
+    cv2.rectangle(gor, (W - kw - 20, H - kh - 20), (W - 20, H - 20), (255, 255, 255), 2)
+    satirlar.append(("Elin", (W - kw - 20, H - kh - 52), (220, 220, 220), YAZI_KUCUK))
+    return yaz(gor, satirlar)
+
+
+def ekran_kamera(canli, mesaj=None):
+    """Kamera modu: yalnız ortadaki kumaş çerçevesi gösterilir."""
+    gor, _ = olcekle(merkez_kirp(canli))
+    DUGMELER.clear()
+    H, W = gor.shape[:2]
+    cv2.rectangle(gor, (10, 10), (W - 10, H - 10), (120, 200, 255), 3)
+    satirlar = [("Lekeli kumaşı çerçeveye tut, BOŞLUK ile çek", (24, 20), (255, 255, 255), YAZI),
+                ("ESC / M: menüye dön", (24, 54), (220, 220, 220), YAZI_KUCUK),
+                dugme_ciz(gor, "cek", "Çek (BOŞLUK)", 24, H - 64, 190, (60, 140, 60)),
+                dugme_ciz(gor, "menu", "Menü (M)", 230, H - 64, 140)]
+    if mesaj:
+        satirlar.append((mesaj, (24, 90), (255, 190, 60), YAZI))
+    return yaz(gor, satirlar)
 
 
 def ornek_fotograf(leke_modeli) -> "Silgi | None":
@@ -539,15 +621,17 @@ def main():
         silgi, _ = fotograf_ac(leke_modeli, s.fotograf)
     mesaj = None
     silgi_acik = True
-    fare = {"nokta": None, "basili": False, "ac": False}
+    fare = {"nokta": None, "basili": False, "tik": None}
+    kamera_modu = False
+    ses = SilmeSesi()
 
     def fare_olayi(olay, x, y, bayrak, _):
-        k = DUGME["kutu"]
-        if k and k[0] <= x <= k[2] and k[1] <= y <= k[3]:
-            if olay == cv2.EVENT_LBUTTONDOWN:
-                fare["ac"] = True
-            fare["basili"] = False
-            return
+        for ad, k in list(DUGMELER.items()):
+            if k[0] <= x <= k[2] and k[1] <= y <= k[3]:
+                if olay == cv2.EVENT_LBUTTONDOWN:
+                    fare["tik"] = ad
+                fare["basili"] = False
+                return
         fare["basili"] = bool(bayrak & cv2.EVENT_FLAG_LBUTTON)
         fare["nokta"] = (x, y)
 
@@ -565,13 +649,16 @@ def main():
             if ok:
                 canli = cv2.flip(kare, 1)  # ayna görüntü
                 el.guncelle(canli)
-                canli = yuz_gizle(canli, el)  # yüz pikselleştirilir
                 son_kare = canli
 
-        if silgi is None or not silgi.hazir:
-            if silgi is not None and not silgi.hazir:
-                mesaj, silgi = "YOLO bu fotoğrafta leke bulamadı, tekrar dene", None
-            ekran = ekran_cek(canli if canli is not None else np.zeros((720, 1280, 3), np.uint8), mesaj)
+        aktif = False
+        if silgi is not None and not silgi.hazir:
+            mesaj, silgi = "YOLO bu fotoğrafta leke bulamadı, başka bir fotoğraf dene", None
+        if silgi is None and kamera_modu and canli is not None:
+            ekran = ekran_kamera(canli, mesaj)
+        elif silgi is None:
+            kamera_modu = False
+            ekran = ekran_menu(el, mesaj)
         else:
             aktif = False
             if isinstance(el, MpEl):
@@ -586,16 +673,30 @@ def main():
             silgi.sil((el.uc[0] * w, el.uc[1] * h) if aktif else None)
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
             if silgi.ilerleme() > 0.97 and silgi.sonuc_metni is None:
+                ses.dur()
                 silgi.kontrol()
+        if silgi is not None and silgi.hazir and time.time() - silgi.son_silme < 0.25:
+            ses.basla()  # yalnız leke gerçekten silinirken ses
+        else:
+            ses.dur()
 
         cv2.imshow(PENCERE, ekran)
         tus = cv2.waitKey(1) & 0xFF
-        if tus in (ord("q"), 27) or cv2.getWindowProperty(PENCERE, cv2.WND_PROP_VISIBLE) < 1:
+        if tus == ord("q") or (tus == 27 and silgi is None and not kamera_modu) \
+                or cv2.getWindowProperty(PENCERE, cv2.WND_PROP_VISIBLE) < 1:
             break
-        if tus == ord(" ") and son_kare is not None:
-            mesaj, silgi = None, Silgi(leke_modeli, son_kare.copy())
-        elif tus == ord("o") or fare["ac"]:
-            fare["ac"] = False
+        tik, fare["tik"] = fare["tik"], None
+        if tus in (ord("m"), 27) and (silgi is not None or kamera_modu):
+            silgi, kamera_modu, mesaj = None, False, None
+        elif (tus == ord(" ") or tik in ("kamera", "cek")) and silgi is None:
+            if not kamera_modu:
+                kamera_modu = son_kare is not None
+                mesaj = None if kamera_modu else "Kamera açılamadı"
+            elif son_kare is not None:
+                mesaj, silgi = None, Silgi(leke_modeli, merkez_kirp(son_kare).copy())
+        elif tik == "menu":
+            silgi, kamera_modu, mesaj = None, False, None
+        elif tus == ord("o") or tik == "ac":
             yol = dosya_sec()
             if yol is not None:
                 yeni, hata = fotograf_ac(leke_modeli, yol)
@@ -603,7 +704,7 @@ def main():
                     mesaj = hata
                 else:
                     mesaj, silgi = None, yeni
-        elif tus == ord("f"):
+        elif tus == ord("f") or tik == "ornek":
             ornek = ornek_fotograf(leke_modeli)
             mesaj, silgi = (None, ornek) if ornek is not None else ("Örnek bulunamadı", None)
         elif silgi is not None and silgi.hazir:
@@ -624,6 +725,7 @@ def main():
                 cv2.imencode(".jpg", np.hstack([silgi.orijinal, silgi.goruntu()]))[1].tofile(str(yol))
                 cv2.imencode(".jpg", ekran)[1].tofile(str(KAYIT / f"ekran_{time.strftime('%H%M%S')}.jpg"))
                 silgi.sonuc_metni = (f"Kaydedildi: sonuclar/el_silgisi/{yol.name}", (255, 255, 255))
+    ses.dur()
     if isinstance(el, MpEl):
         el.kapat()
     if kamera is not None:

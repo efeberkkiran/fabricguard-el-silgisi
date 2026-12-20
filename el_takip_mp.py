@@ -7,7 +7,6 @@ Hareketler:
 
 Çıktı (stdout, ikili): her kare için [4 bayt json uzunluğu][json][4 bayt jpeg uzunluğu][jpeg]
 json: {"mod": ..., "x": 0-1, "y": 0-1, "w": genişlik, "h": yükseklik, "el": [[x, y] * 21] ya da null}
-Gizlilik: gönderilen karede yüzler MediaPipe yüz algılamayla pikselleştirilir.
 """
 
 import json
@@ -30,22 +29,6 @@ def acik(lm, parmak):
     return d_uc > d_eklem * 1.15
 
 
-def yuzleri_gizle(kare, yuzler):
-    """Algılanan yüzleri kaba piksellerle kapatır."""
-    h, w = kare.shape[:2]
-    sonuc = yuzler.process(cv2.cvtColor(kare, cv2.COLOR_BGR2RGB))
-    for yz in sonuc.detections or []:
-        k = yz.location_data.relative_bounding_box
-        pay = 0.35
-        x0 = int(max(0, (k.xmin - pay * k.width) * w)); y0 = int(max(0, (k.ymin - pay * 1.4 * k.height) * h))
-        x1 = int(min(w, (k.xmin + (1 + pay) * k.width) * w)); y1 = int(min(h, (k.ymin + (1 + pay) * k.height) * h))
-        if x1 - x0 > 4 and y1 - y0 > 4:
-            parca = kare[y0:y1, x0:x1]
-            kucuk = cv2.resize(parca, (8, 8), interpolation=cv2.INTER_AREA)
-            kare[y0:y1, x0:x1] = cv2.resize(kucuk, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-    return kare
-
-
 def main():
     kamera = cv2.VideoCapture(KAMERA, cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else cv2.VideoCapture(KAMERA)
     kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -55,8 +38,7 @@ def main():
         sys.exit(2)
     out = sys.stdout.buffer
     with mp.solutions.hands.Hands(max_num_hands=1, model_complexity=0,
-                                  min_detection_confidence=0.6, min_tracking_confidence=0.5) as eller, \
-            mp.solutions.face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.4) as yuzler:
+                                  min_detection_confidence=0.6, min_tracking_confidence=0.5) as eller:
         while True:
             ok, kare = kamera.read()
             if not ok:
@@ -77,7 +59,6 @@ def main():
                 else:
                     bilgi.update(x=lm[8].x, y=lm[8].y)
                 bilgi["el"] = [[round(n.x, 4), round(n.y, 4)] for n in lm]
-            kare = yuzleri_gizle(kare, yuzler)
             kucuk = cv2.resize(kare, (960, int(960 * h / w)))
             jpeg = cv2.imencode(".jpg", kucuk, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
             veri = json.dumps(bilgi).encode()

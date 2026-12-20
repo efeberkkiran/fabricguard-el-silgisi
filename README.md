@@ -25,10 +25,14 @@ El modeli kurulamazsa yedek yöntem devreye girer: poz YOLO'su (`yolo26n-pose`) 
 ## Çalıştırma (Windows)
 
 `EL_SILGI.bat` dosyasına çift tıkla. İlk açılışta gerekli ortamlar kurulur (YOLO için `.venv`, el modeli için `.venv_el`); sonraki açılışlar hızlıdır.
+Masaüstüne simgeli bir kısayol için bir kez `KISAYOL_OLUSTUR.bat` çalıştır; sonra uygulama masaüstündeki **FabricGuard El Silgisi** simgesinden açılır.
+
+Açılışta bir menü gelir: **Fotoğraf aç**, **Örnek leke**, **Kameradan çek**. Silgi lekenin üstünden geçerken silme sesi çalar.
 
 | Tuş | İşlev |
 |---|---|
-| BOŞLUK | Kameradan fotoğraf çek |
+| BOŞLUK | Kamera modunu aç; kamera modunda fotoğrafı çek |
+| M / ESC | Menüye dön |
 | O ya da **Fotoğraf aç** düğmesi | Bilgisayardan fotoğraf seç |
 | F | `ornekler/` klasöründen örnek lekeli fotoğraf |
 | C | YOLO ile kontrol et (leke %97 silinince kendiliğinden yapılır) |
@@ -49,7 +53,7 @@ Silme yöntemi FabricGuard doğrulama verisinde ölçüldü: YOLO'nun leke buldu
 - YOLO bazen baskı ya da logoyu leke sanabilir; silmeden önce sarı sınırı kontrol et.
 - El modeli iyi ışıkta ve elin kameraya tam göründüğü durumda en iyi çalışır.
 
-**Gizlilik:** Kamera görüntüsündeki yüzler pikselleştirilir; köşedeki küçük pencerede kamera görüntüsü yerine yalnız el iskeleti (eklem noktaları) çizilir.
+**Gizlilik:** Uygulama kamera görüntüsü göstermeden açılır. Kameradan çekimde yalnız ortadaki kumaş çerçevesi gösterilir ve kaydedilir; köşedeki küçük pencerede kamera görüntüsü yerine yalnız el iskeleti (eklem noktaları) çizilir.
 
 Silinmiş görüntü bir **önizlemedir**; kıyafetin temizlendikten sonra nasıl görüneceğini gösterir, ilanda gerçek fotoğraf yerine kullanılmamalıdır.
 
