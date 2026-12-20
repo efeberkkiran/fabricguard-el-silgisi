@@ -71,7 +71,7 @@ Silinmiş görüntü bir **önizlemedir**; kıyafetin temizlendikten sonra nası
 | `models/defect_detector_yolo26n.pt` | FabricGuard leke/yırtık modeli (YOLO26n, 960 px) |
 | `models/yolo26n-pose.pt` | Yedek el takibi için poz modeli (Ultralytics) |
 | `rapor/` | 7. hafta ilerleme raporu (PDF) |
-| `ornekler/` | Seçilmiş 4 örnek lekeli kumaş fotoğrafı (FabricGuard v8 doğrulama verisinden; tam silindiğinde YOLO temiz diyor ve iz kalmıyor). F her basışta sıradakini getirir |
+| `ornekler/` | Seçilmiş 11 örnek lekeli kumaş fotoğrafı (4 tanesi birden çok lekeli) (FabricGuard v8 doğrulama verisinden; tam silindiğinde YOLO temiz diyor ve iz kalmıyor). F her basışta sıradakini getirir |
 
 ## İlgili proje
 
