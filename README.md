@@ -10,7 +10,7 @@
 |---|---|---|
 | 1. Bul | Fotoğraftaki lekeyi kutuyla bulur | **YOLO26n** (FabricGuard leke modeli) |
 | 2. Maskele | Lekeyi sıkıca saran piksel maskesi çıkarır; kumaş gereksiz silinmez | LAB renk farkı, Otsu eşiği + histerezis (soluk kenar yalnız lekeye bağlıysa), morfoloji, leke boyuyla orantılı küçük kenar payı |
-| 3. Hazırla | Lekenin silinmiş halini önceden üretir | Kumaşı karartmayan renk lekelerinde (sararma, hale) yalnız renk düzeltilir, desen ve doku aynen kalır; diğerlerinde doku kopyalama ve Telea denenip çevresiyle (renk, kenar, doku) en uyumlusu seçilir; Telea yamasına kumaş dokusu geri eklenir |
+| 3. Hazırla | Lekenin silinmiş halini önceden üretir | Kumaşı karartmayan renk lekelerinde (sararma, hale) yalnız renk düzeltilir, desen ve doku aynen kalır; diğerlerinde doku kopyalama ve Telea denenip çevresiyle (renk, kenar, doku) en uyumlusu seçilir; Telea yamasına kumaş dokusu geri eklenir; lekenin içinden geçen kıyafet dış hattı, dikiş ve büyük kırışıklar (maskenin dışında da uzun süre devam eden kenarlar) silinmez, parlaklık ayrıntısı dolgunun üstüne geri konur |
 | 4. Parmak izle | Kamerada elini ve parmaklarını izler | **MediaPipe Hands** (21 eklem noktası) |
 | 5. Sil | Silginin geçtiği yerde maskenin içi lekesiz görüntüyle değişir | Piksel düzeyinde birleştirme |
 | 6. Kontrol | Son görüntüde leke kalıp kalmadığına bakar | **YOLO26n** |
@@ -19,7 +19,7 @@
 
 - ☝️ Sadece işaret parmağı açık → **imleç** (gezdirirsin, silmez)
 - 🖐️ Açık avuç (dört parmak) 1 saniye tutulursa → lekenin **tamamı otomatik silinir** (merkezden dışa yayılan dalga); klavyede **A**
-- ☝️ İşaret parmağını bir lekenin üstünde **1 saniye sabit tut** → YOLO'nun bulamadığı leke eklenir (klavyede **L**, farede **sağ tık**). Lekenin sınırını piksel tabanlı işleme çıkarır: renkli lekelerde renk sapması (LAB a,b; çizgili/kareli desenler renksiz olduğu için karışmaz), renksiz lekelerde parlaklık dahil sıkı maske. Kumaştan ayrışmayan yer (desen, çizgi) eklenmez.
+- ☝️ İşaret parmağını bir lekenin üstünde **1,5 saniye sabit tut** → YOLO'nun bulamadığı leke eklenir (klavyede **L**, farede **sağ tık**; yanlış eklenen son leke **Z** ile geri alınır). Lekenin sınırını piksel tabanlı işleme çıkarır: renkli lekelerde renk sapması (LAB a,b; çizgili/kareli desenler renksiz olduğu için karışmaz), renksiz lekelerde parlaklık dahil sıkı maske. Kumaştan ayrışmayan yer (desen, çizgi) eklenmez.
 - ✌️ İşaret + orta parmak açık → **silgi**; iki parmağı ne kadar açarsan silgi o kadar büyür (0,5x – 2,2x)
 
 Silinmemiş lekeler yanıp sönen sarı sınır ve üstlerinde sarı uyarı işaretiyle gösterilir. İmleç titremesi One Euro filtresiyle süzülür (el yavaşken sabit, hızlıyken gecikmesiz). Kamera 960×540 ve MJPG biçiminde açılır; sağ üstteki FPS sayacı ekran ve kamera kare hızını gösterir.

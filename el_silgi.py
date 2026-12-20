@@ -420,7 +420,7 @@ def nokta_maskesi(kare, nokta, mevcut=None):
         if n > 1:
             ys, xs = np.nonzero(etiket)
             j = int(np.argmin(np.hypot(xs + x0 - px, ys + y0 - py)))
-            if np.hypot(xs[j] + x0 - px, ys[j] + y0 - py) <= 2 * yakin:
+            if np.hypot(xs[j] + x0 - px, ys[j] + y0 - py) <= yakin:
                 ana = (etiket == etiket[ys[j], xs[j]]).astype(np.uint8)
                 # Desen çizgisiyle bölünmüş aynı lekenin yakın parçaları da alınır
                 komsu = cv2.dilate(ana, np.ones((2 * yakin + 1, 2 * yakin + 1), np.uint8)) > 0
@@ -430,7 +430,9 @@ def nokta_maskesi(kare, nokta, mevcut=None):
                 renkli = True
     if sonuc is None:  # renksiz (koyu/gri) leke: parlaklık dahil sıkı maske, kumaştan ayrışma kontrolüyle
         lab = cv2.cvtColor(kare, cv2.COLOR_BGR2LAB).astype(np.float32)
-        for r in (r0, int(1.7 * r0), int(2.8 * r0)):
+        boylar = [int(r0 * k) for k in (1, 1.7, 2.8, 4.5, 7)]
+        boylar = [r for r in boylar if r <= 0.5 * max(h, w)] or [r0]
+        for r in boylar:
             m = siki_maske(kare, (px - r, py - r, px + r, py + r))
             n, etiket = cv2.connectedComponents((m > 0).astype(np.uint8))
             if n < 2:
@@ -438,22 +440,23 @@ def nokta_maskesi(kare, nokta, mevcut=None):
             ys, xs = np.nonzero(etiket)
             uz = np.hypot(xs - px, ys - py)
             j = int(np.argmin(uz))
-            if uz[j] > 0.5 * r:
+            if uz[j] > max(yakin, 0.15 * r):  # gösterilen nokta lekenin üstünde (ya da hemen yanında) olmalı
                 continue
             parca = etiket == etiket[ys[j], xs[j]]
             halka = (cv2.dilate(parca.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & ~parca
             fark = float(np.linalg.norm(np.median(lab[parca], 0) - np.median(lab[halka], 0)))
-            if fark < 14 or parca.mean() * h * w > 0.7 * (2 * r) ** 2:
+            if fark < 14 or parca.sum() > 0.7 * (2 * r) ** 2:
                 return None  # kumaştan yeterince ayrışmıyor
             pys, pxs = np.nonzero(parca)
-            if not (pxs.min() <= px - r + 2 or pxs.max() >= px + r - 2 or pys.min() <= py - r + 2 or pys.max() >= py + r - 2):
+            if not (pxs.min() <= max(0, px - r) + 2 or pxs.max() >= min(w, px + r) - 3
+                    or pys.min() <= max(0, py - r) + 2 or pys.max() >= min(h, py + r) - 3):
                 sonuc = parca.astype(np.uint8) * 255
                 break
         if sonuc is None:  # en büyük kutuda bile kenarlara taşıyor: leke değil, desen/çizgi
             return None
     if mevcut is not None:
         sonuc[mevcut > 0] = 0
-    if not sonuc.any():
+    if (sonuc > 0).sum() < 0.0004 * h * w:  # birkaç piksellik benek/gürültü leke sayılmaz
         return None
     return cv2.dilate(sonuc, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))), renkli
 
@@ -482,6 +485,72 @@ def renk_duzelt(kare, parca):
     lab[..., 1][m] = lab_a[..., 1][m]
     lab[..., 2][m] = lab_a[..., 2][m]
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
+def yapi_kaybi(orijinal, resim, maske):
+    """Dolgu, kıyafetin dış hattı, dikiş, desen çizgisi gibi lekeden geçip dışarı devam eden kenarları
+    siliyor mu? Lekenin kendi kenarı (maskenin içinde kapalı) sayılmaz. 0 (korunmuş) - 1 (tamamen silinmiş)."""
+    m = maske > 0
+    gri_o = cv2.GaussianBlur(cv2.cvtColor(orijinal, cv2.COLOR_BGR2GRAY), (0, 0), 2)
+    gri_r = cv2.GaussianBlur(cv2.cvtColor(resim, cv2.COLOR_BGR2GRAY), (0, 0), 2)
+    eg_o = cv2.magnitude(cv2.Sobel(gri_o, cv2.CV_32F, 1, 0), cv2.Sobel(gri_o, cv2.CV_32F, 0, 1))
+    eg_r = cv2.magnitude(cv2.Sobel(gri_r, cv2.CV_32F, 1, 0), cv2.Sobel(gri_r, cv2.CV_32F, 0, 1))
+    halka = (cv2.dilate(maske, np.ones((25, 25), np.uint8)) > 0) & ~m
+    if not halka.any():
+        return 0.0
+    esik = max(20.0, float(np.percentile(eg_o[halka], 90)))
+    guclu = (eg_o > esik).astype(np.uint8)
+    n, etiket = cv2.connectedComponents(cv2.dilate(guclu, np.ones((3, 3), np.uint8)))
+    disarida = np.unique(etiket[halka & (etiket > 0)])  # maskenin dışına da uzanan kenarlar = yapı
+    yapi = np.isin(etiket, disarida) & m & (guclu > 0)
+    if yapi.sum() < 20:
+        return 0.0
+    return float(np.clip(1 - eg_r[yapi].mean() / (eg_o[yapi].mean() + 1e-6), 0, 1))
+
+
+def yapi_kenarlari(kare, parca):
+    """Leke maskesinin içinden geçip dışarıda uzun süre devam eden güçlü kenarlar: kıyafetin dış hattı,
+    dikiş, büyük kırışık. Lekenin kendi sınırı (dışarıda kısa sürede biten) bunlara girmez."""
+    m = parca > 0
+    halka = (cv2.dilate(parca, np.ones((25, 25), np.uint8)) > 0) & ~m
+    bos = np.zeros_like(m)
+    if not halka.any() or m.sum() < 50:
+        return bos
+    gri = cv2.GaussianBlur(cv2.cvtColor(kare, cv2.COLOR_BGR2GRAY), (0, 0), 2)
+    egim = cv2.magnitude(cv2.Sobel(gri, cv2.CV_32F, 1, 0), cv2.Sobel(gri, cv2.CV_32F, 0, 1))
+    esik = max(25.0, float(np.percentile(egim[halka], 95)))
+    guclu = cv2.dilate((egim > esik).astype(np.uint8), np.ones((3, 3), np.uint8))
+    n, etiket = cv2.connectedComponents(guclu)
+    gecen = []
+    for e in np.unique(etiket[halka & (etiket > 0)]):
+        temas = ((etiket == e) & halka).astype(np.uint8)
+        ys, xs = np.nonzero(temas)
+        if len(xs) < 6 or not ((etiket == e) & m).any():
+            continue
+        if np.hypot(xs.max() - xs.min(), ys.max() - ys.min()) < 0.6 * np.sqrt(m.sum()):
+            continue  # temas noktaları birbirine yakın: içinden geçmiyor
+        if cv2.connectedComponents(temas)[0] - 1 < 2:
+            continue
+        dys, dxs = np.nonzero((etiket == e) & ~m)
+        if np.hypot(dxs.max() - dxs.min(), dys.max() - dys.min()) >= 2.0 * np.sqrt(m.sum()):
+            gecen.append(e)
+    return np.isin(etiket, gecen) & m
+
+
+def yapiyi_geri_koy(orijinal, temiz, parca):
+    """Dolgu kıyafetin dış hattını/dikişini silmişse, o çizgilerin parlaklık ayrıntısı (yüksek frekans)
+    dolgunun üstüne geri konur. Renk dolgudan gelir (leke rengi dönmez), şekil orijinalden gelir."""
+    yapi = yapi_kenarlari(orijinal, parca)
+    if yapi.sum() < 20:
+        return temiz
+    bant = cv2.GaussianBlur(cv2.dilate(yapi.astype(np.uint8) * 255, np.ones((7, 7), np.uint8)), (0, 0), 2)
+    a = (bant.astype(np.float32) / 255.0) * (parca > 0)
+    lo = cv2.cvtColor(orijinal, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lt = cv2.cvtColor(temiz, cv2.COLOR_BGR2LAB).astype(np.float32)
+    ayrinti = lo[..., 0] - cv2.GaussianBlur(lo[..., 0], (0, 0), 5)
+    yeni_L = cv2.GaussianBlur(lt[..., 0], (0, 0), 5) + ayrinti
+    lt[..., 0] = lt[..., 0] * (1 - a) + yeni_L * a
+    return cv2.cvtColor(np.clip(lt, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def uyumsuzluk(resim, maske):
@@ -618,8 +687,16 @@ class Silgi:
             yeni = doku(temiz, parca, engel, rng)
             if yeni is not None:
                 adaylar.append(yeni)
-            # Çevresiyle en uyumlu dolgu seçilir (doku kopyası bazen dikiş/gölge gibi yabancı bir parça getirir)
-            temiz = min(adaylar, key=lambda a: uyumsuzluk(a, parca))
+            # Çevresiyle en uyumlu dolgu seçilir: doku kopyası bazen dikiş/gölge gibi yabancı parça getirir,
+            # Telea ise kıyafetin dış hattını ve dikişleri silebilir (yapı kaybı ağır cezalandırılır)
+            temiz = min(adaylar, key=lambda a: uyumsuzluk(a, parca) + 20.0 * yapi_kaybi(kare, a, parca))
+            temiz = yapiyi_geri_koy(kare, temiz, parca)  # kıyafetin dış hattı ve dikişler korunur
+        if not self.maske.any():
+            self.temiz, self.maske_alan, self.calisma_kutusu = kare.copy(), 1, (0, 0, w, h)
+            self.kenar = np.zeros((h, w), bool)
+            self._onbellek = self._ilerleme = self._uzaklik = None
+            self.surum = getattr(self, "surum", 0) + 1
+            return
         self.temiz = doku_ekle(kare, temiz, self.maske)
         self.maske_alan = max(1, int((self.maske > 0).sum()))
         ys, xs = np.nonzero(self.maske)
@@ -631,6 +708,17 @@ class Silgi:
         self._uzaklik = None
         self.surum = getattr(self, "surum", 0) + 1  # ekran önbelleği maske değişince yenilensin
 
+    def eklemeyi_geri_al(self):
+        """Son eklenen (YOLO dışı) lekeyi geri alır."""
+        ekler = getattr(self, "_ekler", [])
+        if not ekler:
+            return False
+        self.maske, self.renk_maske = ekler.pop()
+        self.ek_kutular.pop()
+        self._hazirla()
+        self.sonuc_metni = ("Son eklenen leke geri alındı", (255, 220, 80))
+        return True
+
     def leke_ekle(self, nokta):
         """YOLO'nun kaçırdığı, kullanıcının gösterdiği lekeyi piksel tabanlı işlemeyle bulup maskeye ekler."""
         bulunan = nokta_maskesi(self.orijinal, nokta, self.maske)
@@ -638,6 +726,7 @@ class Silgi:
             self.sonuc_metni = ("Burada leke bulunamadı", (255, 190, 60))
             return False
         parca, renkli = bulunan
+        self._ekler = getattr(self, "_ekler", []) + [(self.maske.copy(), self.renk_maske.copy())]
         self.maske |= parca
         if renkli:
             self.renk_maske |= parca
@@ -845,7 +934,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
     if not silgi_acik:
         durum = "Silgi KAPALI (E)"
     elif isinstance(el, MpEl):
-        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (1 sn tut: leke ekle)",
+        durum = {"silgi": f"SİLGİ x{el.firca:.1f} (parmakları aç/kapa)", "imlec": "İmleç (1,5 sn tut: leke ekle)",
                  "avuc": "Avucunu açık tut: otomatik silme"}.get(el.mod, "El bekleniyor")
     else:
         durum = "Siliyor..." if aktif else "Silmek için elini kaldır"
@@ -854,7 +943,7 @@ def ekran_sil(silgi: Silgi, canli, el, aktif, silgi_acik):
         dugme_ciz(gor, "menu", "Menü (M)", 20, 100, 120),
         dugme_ciz(gor, "ac", "Aç (O)", 150, 100, 100),
         (f"{len(silgi.kutular) + len(getattr(silgi, 'ek_kutular', []))} leke  ·  silinen %{100 * oran:.0f}  ·  {durum}", (20, 12), (255, 255, 255), YAZI),
-        ("M menü · O aç · F örnek · A otomatik · L leke ekle · R sıfırla · C kontrol · S kaydet · Q", (20, 44),
+        ("M menü · O aç · F örnek · A otomatik · L leke ekle · Z geri al · R sıfırla · C kontrol · S kaydet", (20, 44),
          (220, 220, 220), YAZI_KUCUK),
         (f"%{100 * oran:.0f}", (cx0 + 158, 103), (255, 255, 255), YAZI),
     ]
@@ -965,7 +1054,7 @@ def ekran_menu(el, mesaj=None):
                  ("1 parmak: sadece işaret parmağı açık  →  imleç", (40, 388), (220, 220, 220), YAZI),
                  ("2 parmak: işaret + orta parmak açık  →  silgi", (40, 424), (90, 230, 120), YAZI),
                  ("Açık avuç (4 parmak) 1 sn tut  →  lekenin tamamı otomatik silinir", (40, 460), (0, 230, 255), YAZI),
-                 ("İşaret parmağını lekede 1 sn tut  →  YOLO'nun bulmadığı lekeyi ekle", (40, 496), (255, 220, 80), YAZI),
+                 ("İşaret parmağını lekede 1,5 sn tut  →  YOLO'nun bulmadığı lekeyi ekle (Z: geri al)", (40, 496), (255, 220, 80), YAZI),
                  ("Tuşlar çalışmazsa önce bu pencereye bir kez tıkla · Q: çıkış", (40, H - 40), (180, 180, 180), YAZI_KUCUK)]
     if mesaj:
         satirlar.append((mesaj, (40, 536), (255, 190, 60), YAZI))
@@ -1133,9 +1222,12 @@ def main():
             ekran = ekran_sil(silgi, canli, el, aktif, silgi_acik)
             # İşaret parmağı bir yerde 1 sn sabit tutulursa: oradaki (YOLO'nun kaçırdığı) leke eklenir
             if isinstance(el, MpEl) and el.mod == "imlec" and el.uc is not None:
-                if bekleme["yer"] is None or np.hypot(*(el.uc - bekleme["yer"])) > 0.02:
+                if bekleme["yer"] is None or np.hypot(*(el.uc - bekleme["yer"])) > 0.012:
                     bekleme.update(yer=el.uc.copy(), t0=time.time(), kullanildi=False)
-                el.isaret_oran = 0.0 if bekleme["kullanildi"] else min(1.0, (time.time() - bekleme["t0"]) / 1.0)
+                # Zaten leke olan yerde ya da işaret yeni gelmişken saymaz; 1,5 sn sabit tutmak gerekir
+                py_, px_ = int(el.uc[1] * (h - 1)), int(el.uc[0] * (w - 1))
+                lekede = silgi.maske[py_, px_] > 0
+                el.isaret_oran = 0.0 if (bekleme["kullanildi"] or lekede) else min(1.0, (time.time() - bekleme["t0"]) / 1.5)
                 if el.isaret_oran >= 1.0 and not bekleme["kullanildi"]:
                     bekleme["kullanildi"] = True
                     silgi.leke_ekle((el.uc[0] * w, el.uc[1] * h))
@@ -1200,6 +1292,8 @@ def main():
                 silgi.sonuc_metni = None
             elif tus == ord("a"):
                 silgi.otomatik_baslat()
+            elif tus == ord("z"):
+                silgi.eklemeyi_geri_al()
             elif tus == ord("l") and el.uc is not None:
                 h, w = silgi.orijinal.shape[:2]
                 silgi.leke_ekle((el.uc[0] * w, el.uc[1] * h))
